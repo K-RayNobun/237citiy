@@ -1,0 +1,6 @@
+{
+  "name": "Douala Diorama Maps",
+  "description": "Annuaire local interactif en maquette 3D pastel de Douala (Akwa, Bonanjo, Bonapriso) avec intégration Google Maps Platform et Gemini.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
