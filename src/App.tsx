@@ -145,7 +145,8 @@ export default function App() {
   const [claimContext, setClaimContext] = useState<{
     building: BuildingRecord | null;
     shop: ShopListing | null;
-  }>({ building: null, shop: null });
+    osmId: string | null;
+  }>({ building: null, shop: null, osmId: null });
   const [vibeOpen, setVibeOpen] = useState(false);
   const [pipelineOpen, setPipelineOpen] = useState(false);
 
@@ -271,10 +272,17 @@ export default function App() {
     [activeDistrict.center, mapsConfig.hasLiveKey, showToast]
   );
 
-  const handleClaimPlace = useCallback((building: BuildingRecord, shop?: ShopListing) => {
-    setClaimContext({ building, shop: shop ?? null });
-    setMerchantOpen(true);
-  }, []);
+  const handleClaimPlace = useCallback(
+    (building: BuildingRecord, shop?: ShopListing) => {
+      // Résout l'ancre OSM du commerce (couche overlay) pour le tunnel.
+      const entry = [...overlayByOsm.values()].find(
+        (e) => e.business?.id === building.id
+      );
+      setClaimContext({ building, shop: shop ?? null, osmId: entry?.osmId ?? null });
+      setMerchantOpen(true);
+    },
+    [overlayByOsm]
+  );
 
   // Clic sur un bâtiment spécifique de l'overlay (≤5%) : ouvre soit la fiche
   // commerce riche (BuildingDrawer) soit la pop-up « lieu recensé » (PlaceDrawer)
@@ -337,16 +345,16 @@ export default function App() {
         bodyColor: catMeta.color,
         shops: [],
       };
-      setClaimContext({ building: synthetic, shop: null });
+      setClaimContext({ building: synthetic, shop: null, osmId: entry.osmId });
       setMerchantOpen(true);
     },
     [entryLonLat]
   );
 
   const handleOpenMerchantModal = useCallback(() => {
-    setClaimContext({ building: selectedBuilding, shop: null });
+    setClaimContext((prev) => ({ ...prev }));
     setMerchantOpen(true);
-  }, [selectedBuilding]);
+  }, []);
 
   // Évolution 15 — écran d'attente tant que l'IR n'est pas prêt
   // (l'import dynamique de 3 Mo se charge en parallèle du boot).
@@ -527,13 +535,34 @@ export default function App() {
         />
       )}
 
-      {/* Merchant Freemium Modal (chunk différé à la première ouverture) */}
+      {/* Merchant Freemium Modal — tunnel 4 étapes (chunk différé) */}
       {merchantOpen && (
         <Suspense fallback={null}>
           <MerchantModal
             open={merchantOpen}
             initialBuilding={claimContext.building}
             initialShop={claimContext.shop}
+            claimTarget={
+              claimContext.osmId
+                ? {
+                    osmId: claimContext.osmId,
+                    name:
+                      claimContext.shop?.name ??
+                      claimContext.building?.name ??
+                      'Bâtiment sélectionné',
+                    address: claimContext.building?.address ?? 'Douala',
+                  }
+                : null
+            }
+            user={session.user}
+            onRequireLogin={() => {
+              setMerchantOpen(false);
+              setAuthOpen(true);
+            }}
+            onClaimed={() => {
+              session.refresh();
+              showToast('Vitrine active ! Vous êtes maintenant marchand.');
+            }}
             onClose={() => setMerchantOpen(false)}
           />
         </Suspense>
