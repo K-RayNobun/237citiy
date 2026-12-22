@@ -3,6 +3,7 @@ import { getDb, migrate } from '../db';
 import { apiErrorHandler } from '../http';
 import { attachUser } from '../sessions';
 import { createAuthOtpRouter } from './auth';
+import { createMeRouter } from './me';
 
 /**
  * Routeur API versionnée — Évolution 14.
@@ -39,6 +40,9 @@ export function createApiV1Router(): Router {
 
   // Évolution 4 — authentification OTP + sessions.
   router.use('/auth', createAuthOtpRouter(Boolean(isSecure)));
+
+  // Évolution 4 — profil, export, suppression.
+  router.use('/me', createMeRouter());
 
   // Gestion d'erreurs centralisée pour tout /api/v1.
   router.use(apiErrorHandler);
