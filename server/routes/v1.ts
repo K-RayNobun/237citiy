@@ -5,6 +5,9 @@ import { attachUser } from '../sessions';
 import { createAuthOtpRouter } from './auth';
 import { createMeRouter } from './me';
 import { createFavoritesRouter } from './favorites';
+import { createClaimsRouter } from './claims';
+import { createPlacesRouter } from './places';
+import { createMerchantRouter } from './merchant';
 
 /**
  * Routeur API versionnée — Évolution 14.
@@ -45,6 +48,13 @@ export function createApiV1Router(): Router {
   // Évolution 4 — profil, export, suppression.
   router.use('/me', createMeRouter());
   router.use('/me/favorites', createFavoritesRouter());
+
+  // Évolution 8 — tunnel de revendication + Mobile Money (sandbox).
+  router.use('/claims', createClaimsRouter());
+  // Évolution 6 — avis et notes par lieu.
+  router.use('/places', createPlacesRouter());
+  // Évolution 9 — tableau de bord marchand.
+  router.use('/merchant', createMerchantRouter());
 
   // Gestion d'erreurs centralisée pour tout /api/v1.
   router.use(apiErrorHandler);
