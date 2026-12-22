@@ -17,3 +17,13 @@ console.error = (...args: unknown[]) => {
 };
 
 createRoot(document.getElementById('root')!).render(<App />);
+
+// Évolution 15 — PWA : enregistrement du service worker en production
+// uniquement (pas de SW en dev, où les assets ne sont pas hashés).
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker
+      .register('/sw.js')
+      .catch((err) => console.warn('[pwa] enregistrement SW échoué:', err));
+  });
+}
