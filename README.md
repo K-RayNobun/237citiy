@@ -52,10 +52,52 @@ GOOGLE_MAPS_SERVER_API_KEY=""
 
 ```bash
 npm install
-npm run dev      # Lance Express + Vite sur http://localhost:3000
-npm run build    # Compile le front et le serveur
-npm run start    # Démarre le serveur de production
+npm run dev        # Lance Express + Vite sur http://localhost:3000
+npm run build      # Compile le front et le serveur
+npm run start      # Démarre le serveur de production
+npm run lint       # tsc --noEmit
+npm run test:api   # Tests d'intégration API v1 (node:test)
 ```
+
+## Nouveautés P1 — Fondations (év. 14, 4 et 15 de la feuille de route)
+
+### Backend persistant & comptes citoyens (évolutions 14 + 4)
+
+- **SQLite** (`better-sqlite3`, WAL) via `DATABASE_URL=file:…` (défaut `var/ddm.sqlite`),
+  migrations versionnées appliquées au démarrage (`server/db.ts`) ;
+- **API REST versionnée `/api/v1`** : santé, OTP, sessions, profil, favoris ;
+- **Comptes par téléphone** : code à 6 chiffres (OTP hashé HMAC, TTL 5 min, 3 essais,
+  double rate-limit IP+téléphone), **session opaque** SHA-256 en base, cookie
+  `HttpOnly; SameSite=Lax` révocable, sans mot de passe ;
+- **Profil citoyen** : niveau (`⌊√(xp/50)⌋+1`), XP (favori +2), badges
+  (`early_adopter`), quartiers d'adoption ; **export RGPD** et **suppression**
+  de compte (`GET /api/v1/me/export`, `DELETE /api/v1/me`).
+
+Variables d'environnement supplémentaires :
+
+```env
+DATABASE_URL="file:./var/ddm.sqlite"  # base SQLite
+SESSION_SECRET="…"                    # ≥ 16 caractères, requis en production
+OTP_SECRET="…"                        # ≥ 16 caractères, requis en production
+SMS_PROVIDER="mock"                   # mock (défaut) | twilio
+# TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN / TWILIO_FROM si SMS_PROVIDER=twilio
+```
+
+En mode `mock` **et** hors production, le code OTP est renvoyé dans la
+réponse (`dev_code`) pour la démo ; en production il n'apparaît que dans le
+journal du fournisseur SMS.
+
+### PWA & performance (évolution 15)
+
+- **Manifest installable** + icônes (dont masquable) + raccourcis Akwa/Bonanjo ;
+- **Service worker** (`public/sw.js`) : navigations network-first avec fallback
+  app-shell, assets hashés cache-first, **IR v2 3 Mo en stale-while-revalidate**
+  — la ville reste consultable hors-ligne —, `/api/*` jamais caché ;
+- **Code splitting** : l'IR v2 (2,99 Mo) et l'overlay (275 Ko) sont des chunks
+  séparés chargés dynamiquement, les vues/modales secondaires (Google Maps,
+  Commerçant, Vibe, Pipeline) en `React.lazy` — le bundle initial passe de
+  ~1 Mo + 3 Mo à ~950 Ko (256 Ko gzip) et la scène s'affiche pendant que
+  les données arrivent.
 
 ## Nouveautés v2.0 — Extraction intégrale Voie A, mer & zones vertes, navigation libre
 
