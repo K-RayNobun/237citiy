@@ -63,18 +63,19 @@ function paymentRef(): string {
 export function createClaimsRouter(): Router {
   const r = Router();
 
-  // Toutes les routes réclamation exigent une session.
-  r.use((req, _res, next) => {
-    if (!req.user) return next(unauthorized());
-    next();
-  });
-
+  // Catalogue public de packs (avant le garde de session).
   r.get(
     '/packs',
     (_req, res) => {
       res.json({ packs: CLAIM_PACKS });
     }
   );
+
+  // Toutes les autres routes réclamation exigent une session.
+  r.use((req, _res, next) => {
+    if (!req.user) return next(unauthorized());
+    next();
+  });
 
   r.get(
     '/mine',
