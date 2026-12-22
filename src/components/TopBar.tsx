@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  BarChart3,
   ChevronDown,
   LogOut,
   Search,
@@ -33,6 +34,7 @@ interface TopBarProps {
   onOpenAuth: () => void;
   onLogout: () => void;
   onExportData: () => void;
+  onOpenDashboard: () => void;
 }
 
 export function TopBar({
@@ -51,6 +53,7 @@ export function TopBar({
   onOpenAuth,
   onLogout,
   onExportData,
+  onOpenDashboard,
 }: TopBarProps) {
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -257,6 +260,19 @@ export function TopBar({
                       )}
                     </p>
                   </div>
+                  {user.role === 'merchant' && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProfileOpen(false);
+                        onOpenDashboard();
+                      }}
+                      className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-100 cursor-pointer"
+                    >
+                      <BarChart3 className="h-3.5 w-3.5 text-slate-400" />
+                      Tableau de bord marchand
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {

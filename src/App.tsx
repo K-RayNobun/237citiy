@@ -18,6 +18,9 @@ const VibeModal = lazy(() =>
 const PipelineModal = lazy(() =>
   import('./components/PipelineModal').then((m) => ({ default: m.PipelineModal }))
 );
+const MerchantDashboard = lazy(() =>
+  import('./components/MerchantDashboard').then((m) => ({ default: m.MerchantDashboard }))
+);
 import { AuthModal } from './components/AuthModal';
 import { useSession } from './hooks/useSession';
 import { downloadMyData } from './services/authService';
@@ -149,6 +152,7 @@ export default function App() {
   }>({ building: null, shop: null, osmId: null });
   const [vibeOpen, setVibeOpen] = useState(false);
   const [pipelineOpen, setPipelineOpen] = useState(false);
+  const [dashboardOpen, setDashboardOpen] = useState(false);
 
   const [semanticIds, setSemanticIds] = useState<Set<string> | null>(null);
   const [semanticLoading, setSemanticLoading] = useState(false);
@@ -462,6 +466,7 @@ export default function App() {
           await session.logout();
           showToast('Vous êtes déconnecté. À bientôt dans les rues de Douala.');
         }}
+        onOpenDashboard={() => setDashboardOpen(true)}
         onExportData={async () => {
           try {
             await downloadMyData();
@@ -571,6 +576,13 @@ export default function App() {
             }}
             onClose={() => setMerchantOpen(false)}
           />
+        </Suspense>
+      )}
+
+      {/* Tableau de bord marchand — Évolution 9 (chunk différé) */}
+      {dashboardOpen && (
+        <Suspense fallback={null}>
+          <MerchantDashboard open onClose={() => setDashboardOpen(false)} />
         </Suspense>
       )}
 
