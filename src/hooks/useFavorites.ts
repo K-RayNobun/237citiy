@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { queueableFetch } from '../services/offlineQueue';
 
 /**
  * Amélioration 1 — UI des favoris (évolution 4 côté navigateur).
@@ -32,9 +33,20 @@ export function useFavorites(loggedIn: boolean) {
     };
   }, [loggedIn]);
 
-  /** Bascule un favori (optimiste), renvoie le résultat effectif. */
+  /** Bascule un favori (optimiste), renvoie le résultat effectif.
+   *
+   * Amélioration 4 — hors-ligne, l'action est mise en file IndexedDB et
+   * rejouée à la reconnexion : l'état optimiste est conservé plutôt que
+   * roulé en arrière.
+   */
   const toggle = useCallback(
-    async (osmId: string): Promise<{ ok: boolean; added: boolean; xpGained?: number; error?: string }> => {
+    async (osmId: string): Promise<{
+      ok: boolean;
+      added: boolean;
+      queued?: boolean;
+      xpGained?: number;
+      error?: string;
+    }> => {
       const wasFavorite = ids.has(osmId);
       setIds((prev) => {
         const next = new Set(prev);
@@ -42,17 +54,19 @@ export function useFavorites(loggedIn: boolean) {
         else next.add(osmId);
         return next;
       });
-      try {
-        const res = await fetch(`/api/v1/me/favorites/${encodeURIComponent(osmId)}`, {
+      const res = await queueableFetch(
+        `/api/v1/me/favorites/${encodeURIComponent(osmId)}`,
+        {
           method: wasFavorite ? 'DELETE' : 'PUT',
-        });
-        const json = (await res.json().catch(() => null)) as
-          | { xp_gained?: number; error?: string }
-          | null;
-        if (!res.ok) throw new Error(json?.error ?? 'Favori impossible.');
-        return { ok: true, added: !wasFavorite, xpGained: json?.xp_gained };
-      } catch (err) {
-        // Rollback : le serveur n'a pas confirmé.
+          label: wasFavorite ? `Favori retiré (${osmId})` : `Favori ajouté (${osmId})`,
+        }
+      );
+      if (res.queued) {
+        // Hors-ligne : conservé en file, synchronisé plus tard.
+        return { ok: true, added: !wasFavorite, queued: true };
+      }
+      if (res.status >= 400) {
+        // Rollback : le serveur a refusé.
         setIds((prev) => {
           const next = new Set(prev);
           if (wasFavorite) next.add(osmId);
@@ -62,9 +76,14 @@ export function useFavorites(loggedIn: boolean) {
         return {
           ok: false,
           added: wasFavorite,
-          error: err instanceof Error ? err.message : 'Favori impossible.',
+          error: (res.data?.error as string) ?? 'Favori impossible.',
         };
       }
+      return {
+        ok: true,
+        added: !wasFavorite,
+        xpGained: (res.data as { xp_gained?: number } | null)?.xp_gained,
+      };
     },
     [ids]
   );

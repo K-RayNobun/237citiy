@@ -1,6 +1,7 @@
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
+import { initOfflineQueue } from './services/offlineQueue';
 
 // Demo-key quota defense: capture Maps JS auth/quota failures globally.
 (window as unknown as Record<string, unknown>).gm_authFailure = () => {
@@ -17,6 +18,10 @@ console.error = (...args: unknown[]) => {
 };
 
 createRoot(document.getElementById('root')!).render(<App />);
+
+// Amélioration 4 — réveils de la file hors-ligne (online, Background Sync,
+// reprise au démarrage).
+initOfflineQueue();
 
 // Évolution 15 — PWA : enregistrement du service worker en production
 // uniquement (pas de SW en dev, où les assets ne sont pas hashés).

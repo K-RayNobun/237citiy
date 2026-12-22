@@ -88,6 +88,7 @@ export function ReviewsSection({ osmId, loggedIn, onRequireLogin, onPosted }: Re
   const [comment, setComment] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   // Amélioration 2 — collecte des notes par aspect (0 = non noté).
   const [aspectsOpen, setAspectsOpen] = useState(false);
   const [aspectRatings, setAspectRatings] = useState<Record<string, number>>({});
@@ -122,11 +123,21 @@ export function ReviewsSection({ osmId, loggedIn, onRequireLogin, onPosted }: Re
       comment: comment.trim(),
     });
     setBusy(false);
+    if (res.queued) {
+      // Amélioration 4 — publié dès le retour du réseau.
+      setNotice('Hors-ligne : votre avis est enregistré et sera publié au retour de la connexion.');
+      setFormOpen(false);
+      setRating(0);
+      setComment('');
+      setAspectRatings({});
+      return;
+    }
     if (!res.ok) {
       setError(res.error ?? 'Publication impossible.');
       return;
     }
     if (res.xp_gained) onPosted(res.xp_gained);
+    setNotice(null);
     setFormOpen(false);
     setRating(0);
     setComment('');
@@ -144,6 +155,15 @@ export function ReviewsSection({ osmId, loggedIn, onRequireLogin, onPosted }: Re
           </span>
         )}
       </div>
+
+      {notice && (
+        <p
+          role="status"
+          className="mt-2 flex items-center gap-1.5 rounded-lg bg-sky-50 px-2.5 py-2 text-[11px] text-sky-800"
+        >
+          {notice}
+        </p>
+      )}
 
       {loading ? (
         <div className="flex items-center gap-2 py-3 text-xs text-slate-400">

@@ -1,6 +1,9 @@
 /**
  * Client API P2 — revendications (év. 8), avis (év. 6), marchand (év. 9).
+ * Amélioration 4 : les actions citoyennes passent par la file hors-ligne.
  */
+
+import { queueableFetch } from './offlineQueue';
 
 export interface ClaimPackInfo {
   label: string;
@@ -108,13 +111,19 @@ export async function fetchPlaceReviews(osmId: string): Promise<{
 export async function postPlaceReview(
   osmId: string,
   input: { rating_overall: number; rating_detail?: Record<string, number>; comment?: string }
-): Promise<{ ok: boolean; error?: string; xp_gained?: number }> {
-  const { status, data, error } = await jsonFetch<any>(
-    `/api/v1/places/${osmId}/reviews`,
-    { method: 'POST', body: JSON.stringify(input) }
-  );
-  if (status !== 200 && status !== 201) return { ok: false, error: error ?? 'Publication impossible.' };
-  return { ok: true, xp_gained: data?.xp_gained };
+): Promise<{ ok: boolean; queued?: boolean; error?: string; xp_gained?: number }> {
+  // Amélioration 4 — hors-ligne, l'avis est mis en file et publié à la
+  // reconnexion (résolution des conflits 409 par la file).
+  const res = await queueableFetch(`/api/v1/places/${osmId}/reviews`, {
+    method: 'POST',
+    body: input,
+    label: `Avis sur ${osmId}`,
+  });
+  if (res.queued) return { ok: true, queued: true };
+  if (res.status !== 200 && res.status !== 201) {
+    return { ok: false, error: (res.data?.error as string) ?? 'Publication impossible.' };
+  }
+  return { ok: true, xp_gained: res.data?.xp_gained as number | undefined };
 }
 
 // --- Tableau de bord marchand (évolution 9) ---

@@ -410,7 +410,7 @@ function convertOsmToIrV2(raw, options) {
 }
 
 // server/routes/v1.ts
-import { Router as Router7 } from "express";
+import { Router as Router8 } from "express";
 
 // server/db.ts
 import Database from "better-sqlite3";
@@ -581,6 +581,7 @@ function pruneExpired(database = getDb()) {
   const cutoffOtp = new Date(Date.now() - 24 * 3600 * 1e3).toISOString();
   database.prepare("DELETE FROM sessions WHERE expires_at < ? AND revoked_at IS NULL").run(cutoffSessions);
   database.prepare("DELETE FROM otp_codes WHERE expires_at < ?").run(cutoffOtp);
+  database.prepare("DELETE FROM audit_log WHERE created_at < ?").run(cutoffSessions);
 }
 
 // server/http.ts
@@ -1648,19 +1649,119 @@ function createMerchantRouter() {
   return r;
 }
 
+// server/routes/admin.ts
+import { Router as Router7 } from "express";
+function createAdminRouter() {
+  const r = Router7();
+  r.use((req, _res, next) => {
+    if (!req.user) return next(new ApiError(401, "unauthorized", "Session requise."));
+    if (req.user.role !== "admin") {
+      return next(
+        new ApiError(403, "forbidden", "R\xE9serv\xE9 aux administrateurs.")
+      );
+    }
+    next();
+  });
+  r.get(
+    "/metrics",
+    wrap(async (req, res) => {
+      const db2 = getDb();
+      const now = /* @__PURE__ */ new Date();
+      const cutoff24h = new Date(now.getTime() - 24 * 36e5).toISOString();
+      const cutoff14d = new Date(now.getTime() - 14 * 24 * 36e5).toISOString().slice(0, 10);
+      const signups = db2.prepare(
+        `SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS n
+           FROM users WHERE deleted_at IS NULL AND created_at >= ?
+           GROUP BY day ORDER BY day`
+      ).all(`${cutoff14d}`);
+      const stale = db2.prepare(
+        `SELECT id, user_id, osm_id, pack, created_at FROM claims
+           WHERE status = 'pending_payment' AND created_at < ?`
+      ).all(cutoff24h);
+      const xpRows = db2.prepare(
+        `SELECT metadata FROM audit_log WHERE action = 'user.xp'`
+      ).all();
+      let xpDistributed = 0;
+      const xpByReason = {};
+      for (const row of xpRows) {
+        try {
+          const meta = JSON.parse(row.metadata);
+          if (typeof meta.amount === "number") {
+            xpDistributed += meta.amount;
+            if (meta.reason) {
+              xpByReason[meta.reason] = (xpByReason[meta.reason] ?? 0) + meta.amount;
+            }
+          }
+        } catch {
+        }
+      }
+      const adoptRows = db2.prepare(
+        `SELECT adopted_districts FROM users WHERE deleted_at IS NULL`
+      ).all();
+      const districts = {};
+      for (const row of adoptRows) {
+        try {
+          for (const d of JSON.parse(row.adopted_districts)) {
+            districts[d] = (districts[d] ?? 0) + 1;
+          }
+        } catch {
+        }
+      }
+      const topDistricts = Object.entries(districts).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([district, adopters]) => ({ district, adopters }));
+      const counters = {
+        users: db2.prepare("SELECT COUNT(*) AS n FROM users WHERE deleted_at IS NULL").get().n,
+        merchants: db2.prepare("SELECT COUNT(*) AS n FROM users WHERE role = 'merchant'").get().n,
+        active_claims: db2.prepare(
+          "SELECT COUNT(*) AS n FROM claims WHERE status IN ('active','suspended')"
+        ).get().n,
+        reviews: db2.prepare("SELECT COUNT(*) AS n FROM reviews").get().n,
+        audit_entries: db2.prepare("SELECT COUNT(*) AS n FROM audit_log").get().n
+      };
+      res.json({
+        generated_at: now.toISOString(),
+        signups_per_day: signups,
+        abandoned_payment_tunnels: {
+          count: stale.length,
+          claims: stale
+        },
+        gamification: {
+          xp_distributed: xpDistributed,
+          xp_by_reason: xpByReason
+        },
+        top_districts: topDistricts,
+        counters
+      });
+    })
+  );
+  return r;
+}
+
 // server/routes/v1.ts
 function createApiV1Router() {
-  const router = Router7();
+  const router = Router8();
   router.use(attachUser);
   const isSecure = process.env.APP_URL?.startsWith("https://") === true || process.env.FORCE_SECURE_COOKIE === "1";
   router.get("/health", (_req, res) => {
     const db2 = getDb();
     migrate(db2);
+    let writeOk = false;
+    try {
+      db2.exec(
+        "CREATE TABLE IF NOT EXISTS _health_probe (id INTEGER PRIMARY KEY, at TEXT NOT NULL)"
+      );
+      const probe = db2.prepare("INSERT INTO _health_probe (at) VALUES (?)");
+      probe.run((/* @__PURE__ */ new Date()).toISOString());
+      const read = db2.prepare("SELECT COUNT(*) AS n FROM _health_probe").get();
+      db2.prepare("DELETE FROM _health_probe").run();
+      writeOk = read.n >= 1;
+    } catch {
+      writeOk = false;
+    }
     const tables = db2.prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table'").get().n;
     res.json({
-      status: "ok",
+      status: writeOk ? "ok" : "degraded",
       api: "v1",
-      db: { engine: "sqlite", tables },
+      db: { engine: "sqlite", tables, write_probe: writeOk ? "pass" : "fail" },
       time: (/* @__PURE__ */ new Date()).toISOString()
     });
   });
@@ -1670,6 +1771,7 @@ function createApiV1Router() {
   router.use("/claims", createClaimsRouter());
   router.use("/places", createPlacesRouter());
   router.use("/merchant", createMerchantRouter());
+  router.use("/admin", createAdminRouter());
   router.use(apiErrorHandler);
   return router;
 }

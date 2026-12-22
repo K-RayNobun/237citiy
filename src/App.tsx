@@ -24,6 +24,7 @@ const MerchantDashboard = lazy(() =>
 import { AuthModal } from './components/AuthModal';
 import { useSession } from './hooks/useSession';
 import { useFavorites } from './hooks/useFavorites';
+import type { QueueEventDetail } from './services/offlineQueue';
 import { downloadMyData } from './services/authService';
 import type {
   BuildingRecord,
@@ -209,6 +210,27 @@ export default function App() {
     }, 3400);
   }, []);
 
+  // Amélioration 4 — notifications de la file hors-ligne (mise en file,
+  // synchronisation, conflits résolus au rejeu).
+  useEffect(() => {
+    const onQueue = (e: Event) => {
+      const detail = (e as CustomEvent<QueueEventDetail>).detail;
+      if (detail.type === 'synced') {
+        showToast(`« ${detail.label} » synchronisé.`);
+      } else if (detail.type === 'conflict') {
+        showToast(`« ${detail.label} » non applicable (déjà fait entre-temps) — retiré de la file.`);
+      } else if (detail.type === 'rejected') {
+        showToast(`« ${detail.label} » refusé par le serveur — retiré de la file.`);
+      } else if (detail.type === 'flushed') {
+        if (detail.conflicts > 0) {
+          showToast(`${detail.ok} action(s) synchronisée(s), ${detail.conflicts} conflit(s) résolu(s).`);
+        }
+      }
+    };
+    window.addEventListener('ddm-queue', onQueue);
+    return () => window.removeEventListener('ddm-queue', onQueue);
+  }, [showToast]);
+
   // Amélioration 1 — bascule favori avec retour utilisateur (+2 XP à l'ajout)
   const handleToggleFavorite = useCallback(
     async (osmId: string) => {
@@ -219,6 +241,10 @@ export default function App() {
       const res = await favorites.toggle(osmId);
       if (!res.ok) {
         showToast(res.error ?? 'Action impossible.');
+        return;
+      }
+      if (res.queued) {
+        showToast('Hors-ligne : favori enregistré, synchronisé au retour du réseau.');
         return;
       }
       if (res.added && res.xpGained) {

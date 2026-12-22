@@ -9,7 +9,7 @@
  *  - Google Fonts       : cache-first 24 h
  */
 
-const VERSION = 'ddm-v1';
+const VERSION = 'ddm-v2';
 const SHELL_CACHE = `${VERSION}-shell`;
 const ASSET_CACHE = `${VERSION}-assets`;
 const DATA_CACHE = `${VERSION}-data`;
@@ -129,5 +129,24 @@ self.addEventListener('fetch', (event) => {
     // le quartier reste consultable hors-ligne et se rafraîchit en fond.
     event.respondWith(staleWhileRevalidate(event, DATA_CACHE));
     return;
+  }
+});
+
+/*
+ * Amélioration 4 — Background Sync : au retour du réseau (y compris si
+ * l'onglet était en sommeil), on réveille les clients pour rejouer la
+ * file d'actions IndexedDB (avis, favoris). Le rejeu lui-même vit dans
+ * la page (src/services/offlineQueue.ts) pour réutiliser la session et
+ * les gestionnaires de conflits.
+ */
+self.addEventListener('sync', (event) => {
+  if (event.tag === 'ddm-flush-queue') {
+    event.waitUntil(
+      self.clients.matchAll({ includeUncontrolled: true, type: 'window' }).then((clients) => {
+        for (const client of clients) {
+          client.postMessage({ type: 'DDM_FLUSH_QUEUE' });
+        }
+      })
+    );
   }
 });
