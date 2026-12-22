@@ -1,12 +1,35 @@
 import dataset from '../data/doualaData.json';
-import defaultIrJson from '../data/doualaIrV2.json';
-import overlayJson from '../data/doualaOverlay.json';
 import type { BuildingRecord, DistrictId, DistrictMeta, DoualaDataset } from '../types/diorama';
 import type { MapIrV2 } from '../types/irV2';
 import type { FeaturedOverlay } from '../types/overlay';
 
 const typedDataset = dataset as unknown as DoualaDataset;
-const typedDefaultIr = defaultIrJson as unknown as MapIrV2;
+
+/**
+ * Évolution 15 — performance : l'IR v2 (≈3 Mo) et l'overlay (≈300 Ko)
+ * sont chargés en chunks séparés via import dynamique, avec cache de
+ * promesse : ils ne bloquent plus le parse du bundle initial.
+ */
+let irPromise: Promise<MapIrV2> | null = null;
+let overlayPromise: Promise<FeaturedOverlay> | null = null;
+
+export function loadDefaultIrV2(): Promise<MapIrV2> {
+  if (!irPromise) {
+    irPromise = import('../data/doualaIrV2.json').then(
+      (m) => m.default as unknown as MapIrV2
+    );
+  }
+  return irPromise;
+}
+
+export function loadFeaturedOverlay(): Promise<FeaturedOverlay> {
+  if (!overlayPromise) {
+    overlayPromise = import('../data/doualaOverlay.json').then(
+      (m) => m.default as unknown as FeaturedOverlay
+    );
+  }
+  return overlayPromise;
+}
 
 export const UNIFIED_DOUALA_META: DistrictMeta = {
   id: 'all',
@@ -21,10 +44,6 @@ export const UNIFIED_DOUALA_META: DistrictMeta = {
   description:
     'Vue unifiée haute fidélité construite à partir des vecteurs réels OpenStreetMap (EPSG:3857) reliant Akwa, Bonanjo et Bonapriso.',
 };
-
-export function getDefaultIrV2(): MapIrV2 {
-  return typedDefaultIr;
-}
 
 export type MapsMode = 'diorama' | 'google-2d' | 'google-3d';
 
@@ -104,11 +123,8 @@ export function getAllBuildings(): BuildingRecord[] {
 /**
  * Couche 2 (overlay) : sélection ≤5% de bâtiments spécifiques entièrement
  * enregistrés, validés hors couloirs routiers. La couche de base (IR v2)
- * reste 100% neutre.
+ * reste 100% neutre. Chargée via loadFeaturedOverlay() (chunk séparé).
  */
-export function getFeaturedOverlay(): FeaturedOverlay {
-  return overlayJson as unknown as FeaturedOverlay;
-}
 
 /**
  * Optional server-side proxy lookup for Places API (New) Text Search.

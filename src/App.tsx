@@ -1,13 +1,23 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { DioramaCanvas, type CameraPreset, type NavMode } from './components/DioramaCanvas';
-import { GoogleMapsView } from './components/GoogleMapsView';
+// Évolution 15 — code splitting : vues et modales secondaires en chunks
+// séparés (GoogleMapsView embarque @vis.gl/react-google-maps).
+const GoogleMapsView = lazy(() =>
+  import('./components/GoogleMapsView').then((m) => ({ default: m.GoogleMapsView }))
+);
 import { TopBar } from './components/TopBar';
 import { BottomDock } from './components/BottomDock';
 import { BuildingDrawer } from './components/BuildingDrawer';
 import { PlaceDrawer } from './components/PlaceDrawer';
-import { MerchantModal } from './components/MerchantModal';
-import { VibeModal } from './components/VibeModal';
-import { PipelineModal } from './components/PipelineModal';
+const MerchantModal = lazy(() =>
+  import('./components/MerchantModal').then((m) => ({ default: m.MerchantModal }))
+);
+const VibeModal = lazy(() =>
+  import('./components/VibeModal').then((m) => ({ default: m.VibeModal }))
+);
+const PipelineModal = lazy(() =>
+  import('./components/PipelineModal').then((m) => ({ default: m.PipelineModal }))
+);
 import { AuthModal } from './components/AuthModal';
 import { useSession } from './hooks/useSession';
 import { downloadMyData } from './services/authService';
@@ -20,41 +30,65 @@ import type {
 import type { MapIrV2 } from './types/irV2';
 import type { OverlayEntry } from './types/overlay';
 import {
-  getDefaultIrV2,
   getDistrictById,
   getDistricts,
-  getFeaturedOverlay,
   getMapsProviderConfig,
+  loadDefaultIrV2,
+  loadFeaturedOverlay,
   type MapsMode,
 } from './services/mapsProvider';
 import { semanticSearchShops } from './services/geminiService';
 import { CATEGORY_META, formatXaf, getMatchingBuildingIds } from './utils/filters';
 import { irToLonLat } from './pipeline/irConverter';
 import { WORLD_MAX_SPAN, type IrFeaturedRef } from './scene/buildIrDiorama';
+import type { FeaturedOverlay } from './types/overlay';
 
 const PROMO_STORAGE_KEY = 'ddm_revealed_promos_v1';
 
 export default function App() {
   const districts = useMemo(() => getDistricts(), []);
   const mapsConfig = useMemo(() => getMapsProviderConfig(), []);
-  const defaultIr = useMemo(() => getDefaultIrV2(), []);
-  const overlay = useMemo(() => getFeaturedOverlay(), []);
+
+  // Évolution 15 — IR v2 (3 Mo) et overlay chargés en chunks séparés,
+  // en parallèle du boot : écran d'attente pastel pendant le chargement.
+  const [defaultIr, setDefaultIr] = useState<MapIrV2 | null>(null);
+  const [overlay, setOverlay] = useState<FeaturedOverlay | null>(null);
+  useEffect(() => {
+    let alive = true;
+    Promise.all([loadDefaultIrV2(), loadFeaturedOverlay()]).then(
+      ([ir, ov]) => {
+        if (alive) {
+          setDefaultIr(ir);
+          setOverlay(ov);
+        }
+      }
+    );
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const emptyOverlay = useMemo<FeaturedOverlay>(
+    () => ({ schema_version: '0', generated_at: '', source_ir_hash: null, featured_pct: 0, category_meta: {}, entries: [] }),
+    []
+  );
+  const activeOverlay = overlay ?? emptyOverlay;
 
   // Couche 2 — commerces enregistrés issus de l'overlay (snappés sur des
   // empreintes OSM réelles) ; la couche de base reste 100% neutre.
   const allActiveBuildings = useMemo(
     () =>
-      overlay.entries
+      activeOverlay.entries
         .filter((e) => e.business)
         .map((e) => e.business as BuildingRecord),
-    [overlay]
+    [activeOverlay]
   );
   const overlayByOsm = useMemo(
-    () => new Map(overlay.entries.map((e) => [e.osmId, e] as const)),
-    [overlay]
+    () => new Map(activeOverlay.entries.map((e) => [e.osmId, e] as const)),
+    [activeOverlay]
   );
   const footprintById = useMemo(
-    () => new Map(defaultIr.layers.buildings.map((b) => [b.id, b] as const)),
+    () =>
+      new Map((defaultIr?.layers.buildings ?? []).map((b) => [b.id, b] as const)),
     [defaultIr]
   );
 
@@ -62,7 +96,7 @@ export default function App() {
   const entryLonLat = useCallback(
     (entry: OverlayEntry): [number, number] => {
       const fb = footprintById.get(entry.osmId);
-      if (!fb || fb.points.length === 0) return [9.7, 4.041];
+      if (!fb || fb.points.length === 0 || !defaultIr) return [9.7, 4.041];
       const { coord_space, geo_bounds } = defaultIr.meta;
       let cx = 0;
       let cy = 0;
@@ -79,7 +113,10 @@ export default function App() {
     [footprintById, defaultIr]
   );
 
-  const [mapIr, setMapIr] = useState<MapIrV2>(defaultIr);
+  const [mapIr, setMapIr] = useState<MapIrV2 | null>(null);
+  useEffect(() => {
+    if (defaultIr && !mapIr) setMapIr(defaultIr);
+  }, [defaultIr, mapIr]);
   const [activeDistrictId, setActiveDistrictId] = useState<DistrictId>('all');
   const [mapsMode, setMapsMode] = useState<MapsMode>(mapsConfig.defaultMode);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('isometric');
@@ -311,6 +348,25 @@ export default function App() {
     setMerchantOpen(true);
   }, [selectedBuilding]);
 
+  // Évolution 15 — écran d'attente tant que l'IR n'est pas prêt
+  // (l'import dynamique de 3 Mo se charge en parallèle du boot).
+  if (!mapIr || !defaultIr) {
+    return (
+      <div className="flex h-screen w-screen flex-col items-center justify-center bg-[#E6F0F6] gap-4">
+        <span className="font-display text-2xl font-bold tracking-tight text-slate-900">
+          Douala Diorama Maps
+        </span>
+        <div className="h-1.5 w-48 overflow-hidden rounded-full bg-white/70">
+          <div className="h-full w-1/3 animate-[loadingbar_1.1s_ease-in-out_infinite] rounded-full bg-[#3E6B8C]" />
+        </div>
+        <p className="text-xs text-slate-500">
+          Chargement des 13 917 bâtiments d’Akwa, Bonanjo et Bonapriso…
+        </p>
+        <style>{`@keyframes loadingbar { 0% { transform: translateX(-120%);} 100% { transform: translateX(320%);} }`}</style>
+      </div>
+    );
+  }
+
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#E6F0F6]">
       {/* Demo-Key Quota Banner (rendered only when gmp-quota-exceeded fires) */}
@@ -337,7 +393,7 @@ export default function App() {
           <DioramaCanvas
             mapIr={mapIr}
             district={activeDistrict}
-            overlay={overlay}
+            overlay={activeOverlay}
             activeCategory={filters.category}
             matchedBuildingIds={matchedBuildingIds}
             selectedBuildingId={selectedBuilding?.id ?? null}
@@ -352,6 +408,13 @@ export default function App() {
             resetTrigger={resetTrigger}
           />
         ) : (
+          <Suspense
+            fallback={
+              <div className="flex h-full w-full items-center justify-center bg-[#E6F0F6]">
+                <p className="text-xs text-slate-500">Chargement de la vue Google Maps…</p>
+              </div>
+            }
+          >
           <GoogleMapsView
             mode={mapsMode}
             district={activeDistrict}
@@ -365,6 +428,7 @@ export default function App() {
             }}
             onClearRoute={() => setRouteOrigin(null)}
           />
+          </Suspense>
         )}
       </main>
 
@@ -442,7 +506,7 @@ export default function App() {
             setSelectedBuilding(b);
             setSelectedShopHint(null);
           }}
-          places={overlay.entries}
+          places={activeOverlay.entries}
           activeCategory={filters.category}
           onSelectPlace={handleSelectPlaceFromList}
           cameraPreset={cameraPreset}
@@ -463,13 +527,17 @@ export default function App() {
         />
       )}
 
-      {/* Merchant Freemium Modal */}
-      <MerchantModal
-        open={merchantOpen}
-        initialBuilding={claimContext.building}
-        initialShop={claimContext.shop}
-        onClose={() => setMerchantOpen(false)}
-      />
+      {/* Merchant Freemium Modal (chunk différé à la première ouverture) */}
+      {merchantOpen && (
+        <Suspense fallback={null}>
+          <MerchantModal
+            open={merchantOpen}
+            initialBuilding={claimContext.building}
+            initialShop={claimContext.shop}
+            onClose={() => setMerchantOpen(false)}
+          />
+        </Suspense>
+      )}
 
       {/* Authentification citoyen — Évolution 4 */}
       <AuthModal
@@ -478,26 +546,34 @@ export default function App() {
         onClose={() => setAuthOpen(false)}
       />
 
-      {/* District Vibe & Google Search Grounding Modal */}
-      <VibeModal
-        open={vibeOpen}
-        district={activeDistrict}
-        buildings={districtBuildings}
-        onClose={() => setVibeOpen(false)}
-      />
+      {/* District Vibe & Google Search Grounding Modal (chunk différé) */}
+      {vibeOpen && (
+        <Suspense fallback={null}>
+          <VibeModal
+            open={vibeOpen}
+            district={activeDistrict}
+            buildings={districtBuildings}
+            onClose={() => setVibeOpen(false)}
+          />
+        </Suspense>
+      )}
 
-      {/* Pipeline IR v2 Converter & QA Studio */}
-      <PipelineModal
-        open={pipelineOpen}
-        currentIr={mapIr}
-        defaultIr={defaultIr}
-        onApplyIr={(next) => {
-          setMapIr(next);
-          setMapsMode('diorama');
-          showToast(`Carte IR v2 appliquée (${next.layers.roads.length} routes, ${next.layers.buildings.length} bâtiments).`);
-        }}
-        onClose={() => setPipelineOpen(false)}
-      />
+      {/* Pipeline IR v2 Converter & QA Studio (chunk différé) */}
+      {pipelineOpen && (
+        <Suspense fallback={null}>
+          <PipelineModal
+            open={pipelineOpen}
+            currentIr={mapIr}
+            defaultIr={defaultIr}
+            onApplyIr={(next) => {
+              setMapIr(next);
+              setMapsMode('diorama');
+              showToast(`Carte IR v2 appliquée (${next.layers.roads.length} routes, ${next.layers.buildings.length} bâtiments).`);
+            }}
+            onClose={() => setPipelineOpen(false)}
+          />
+        </Suspense>
+      )}
 
       {/* Subtle transient feedback toast */}
       {toastMessage && (
