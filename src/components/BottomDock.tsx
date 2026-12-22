@@ -196,7 +196,7 @@ export function BottomDock({
                 <button
                   type="button"
                   onClick={() => onChangeNavMode('pan')}
-                  title="Mode Déplacer : glisser librement d’un bout à l’autre de la carte (ou flèches / WASD)"
+                  title="Mode Déplacer : glisser la carte au curseur · Clavier : ZQSD / WASD / flèches pour avancer, +/- pour zoomer"
                   aria-pressed={navMode === 'pan'}
                   className={`flex items-center gap-1 rounded-lg px-1.5 sm:px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
                     navMode === 'pan'
@@ -210,7 +210,7 @@ export function BottomDock({
                 <button
                   type="button"
                   onClick={() => onChangeNavMode('orbit')}
-                  title="Mode Orbite : pivoter à 360° (clic droit pour déplacer)"
+                  title="Mode Orbite : pivoter la vue à 360° avec le curseur · Molette: zoom · Clic droit: déplacer · Clavier: ZQSD / flèches"
                   aria-pressed={navMode === 'orbit'}
                   className={`flex items-center gap-1 rounded-lg px-1.5 sm:px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
                     navMode === 'orbit'

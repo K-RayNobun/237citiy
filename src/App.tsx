@@ -23,7 +23,9 @@ import {
   type MapsMode,
 } from './services/mapsProvider';
 import { semanticSearchShops } from './services/geminiService';
-import { getMatchingBuildingIds } from './utils/filters';
+import { getMatchingBuildingIds, CATEGORY_META } from './utils/filters';
+import { irToLonLat } from './pipeline/irConverter';
+import { WORLD_MAX_SPAN, type IrFeaturedRef } from './scene/buildIrDiorama';
 
 const PROMO_STORAGE_KEY = 'ddm_revealed_promos_v1';
 
@@ -40,8 +42,10 @@ export default function App() {
   const [activeDistrictId, setActiveDistrictId] = useState<DistrictId>('all');
   const [mapsMode, setMapsMode] = useState<MapsMode>(mapsConfig.defaultMode);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('isometric');
-  const [navMode, setNavMode] = useState<NavMode>('pan');
+  // Cursor orbits 360° by default; keyboard (ZQSD/WASD/arrows) moves point-to-point
+  const [navMode, setNavMode] = useState<NavMode>('orbit');
   const [resetTrigger, setResetTrigger] = useState(0);
+  const [selectedFeatured, setSelectedFeatured] = useState<IrFeaturedRef | null>(null);
 
   const [filters, setFilters] = useState<FilterState>({
     query: '',
@@ -98,11 +102,12 @@ export default function App() {
         else if (merchantOpen) setMerchantOpen(false);
         else if (vibeOpen) setVibeOpen(false);
         else if (selectedBuilding) setSelectedBuilding(null);
+        else if (selectedFeatured) setSelectedFeatured(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [pipelineOpen, merchantOpen, vibeOpen, selectedBuilding]);
+  }, [pipelineOpen, merchantOpen, vibeOpen, selectedBuilding, selectedFeatured]);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -186,6 +191,63 @@ export default function App() {
     setMerchantOpen(true);
   }, []);
 
+  // Click on a colored claimable featured building (~5% of the OSM inventory):
+  // convert it into a synthetic claimable BuildingRecord and open the claim flow.
+  const handleSelectFeatured = useCallback(
+    (ref: IrFeaturedRef | null) => {
+      setSelectedFeatured(ref);
+      if (!ref) return;
+
+      // world → IR → WGS84 for a real-world address anchor
+      const { coord_space, geo_bounds } = mapIr.meta;
+      const maxDim = Math.max(coord_space.width, coord_space.height);
+      const scale = WORLD_MAX_SPAN / maxDim;
+      const irPt: [number, number] = [
+        ref.worldPos.x / scale + coord_space.width / 2,
+        ref.worldPos.z / scale + coord_space.height / 2,
+      ];
+      const [lng, lat] = irToLonLat(irPt, geo_bounds, coord_space);
+
+      // Nearest district for contextual labeling
+      let nearest = districts[0];
+      let bestDist = Infinity;
+      for (const d of districts) {
+        const dist = Math.hypot(d.center.lng - lng, d.center.lat - lat);
+        if (dist < bestDist) {
+          bestDist = dist;
+          nearest = d;
+        }
+      }
+
+      const catMeta = CATEGORY_META[ref.category];
+      const synthetic: BuildingRecord = {
+        id: `featured-${ref.id}`,
+        districtId: nearest.id === 'all' ? 'akwa' : nearest.id,
+        name: ref.label ?? 'Emplacement à réclamer',
+        kind: 'single',
+        style: 'block',
+        address: `Douala · ${nearest.name} · ${catMeta.label} — emplacement disponible`,
+        lat,
+        lng,
+        x: ref.worldPos.x,
+        z: ref.worldPos.z,
+        width: ref.size.w,
+        depth: ref.size.d,
+        height: 1.45,
+        bodyColor: catMeta.color,
+        shops: [],
+      };
+      setClaimContext({ building: synthetic, shop: null });
+      setMerchantOpen(true);
+      showToast(
+        ref.label
+          ? `« ${ref.label} » — emplacement ${catMeta.label.toLowerCase()} disponible à la réclamation.`
+          : `Emplacement ${catMeta.label.toLowerCase()} disponible à la réclamation.`
+      );
+    },
+    [mapIr, districts, showToast]
+  );
+
   const handleOpenMerchantModal = useCallback(() => {
     setClaimContext({ building: selectedBuilding, shop: null });
     setMerchantOpen(true);
@@ -220,12 +282,14 @@ export default function App() {
             buildings={districtBuildings}
             matchedBuildingIds={matchedBuildingIds}
             selectedBuildingId={selectedBuilding?.id ?? null}
+            selectedFeaturedId={selectedFeatured?.id ?? null}
             cameraPreset={cameraPreset}
             navMode={navMode}
             onSelectBuilding={(b) => {
               setSelectedBuilding(b);
               setSelectedShopHint(null);
             }}
+            onSelectFeatured={handleSelectFeatured}
             resetTrigger={resetTrigger}
           />
         ) : (

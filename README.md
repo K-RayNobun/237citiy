@@ -57,6 +57,26 @@ npm run build    # Compile le front et le serveur
 npm run start    # Démarre le serveur de production
 ```
 
+## Nouveautés v2.0 — Extraction intégrale Voie A, mer & zones vertes, navigation libre
+
+La carte passe à une **extraction intégrale OpenStreetMap** (Voie A, sans plafond par tuile) :
+
+- **13 917 empreintes de bâtiments** (contre 2 559 avant), formes fidèles (Douglas-Peucker ε 0.45) ;
+- **1 370 routes** toutes classes (dont voies piétonnes fines) avec courbes réelles, **1 767 nœuds** topologiques snappés ;
+- **Le fleuve Wouri** (multipolygone clippé exactement à la bbox, îles exclues) et **37 zones vertes** (parcs, pelouses, terrains, cimetières, mangrove) couvrant précisément toute la surface de la carte ;
+- **5 % des bâtiments sont « spécifiques »** (696 emplacements réclamables) : colorés par catégorie, survolables, cliquables → **flux de réclamation** (Gratuit / Boost 3D) avec coordonnées réelles WGS84. Le reste reste en blocs gris sobres ;
+- Géométrie **verrouillée** par hash FNV-1a (`fnv1a_f8fdc0ca`).
+
+### Navigation 3D libre
+
+- **Curseur** : mode **Orbite** par défaut — glisser fait pivoter la vue à **360°**, molette = zoom, clic droit = déplacer ;
+- **Clavier** : **ZQSD / WASD / flèches** avancent de point en point avec une vitesse **adaptée au niveau de zoom** (rapide en vue haute, précis au ras des rues), **+/-** zoom clavier ;
+- Clic sur un bâtiment coloré : enseigne flottante, anneau doré de sélection et **ouverture directe de l'offre de réclamation**.
+
+### Régénérer la carte (Voie A)
+
+`scripts/fetchDoualaOsm.ts` (complément par tuiles) puis `bunx tsx scripts/finalizeIr.ts` qui recalcule le hash de géométrie canonique et verrouille l'IR.
+
 ## Nouveautés v1.0 — Carte unifiée & Pipeline IR v2
 
 La vue par défaut (**Tout Douala**) regroupe **Akwa**, **Bonanjo** et **Bonapriso** dans un même repère **EPSG:3857** pré-packagé (`src/data/doualaIrV2.json`, © OpenStreetMap contributors, ODbL) avec **286 routes courbes**, **269 nœuds topologiques**, **4 parcs** et **339 empreintes de bâtiments**.

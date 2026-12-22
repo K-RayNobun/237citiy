@@ -151,6 +151,26 @@ export function lonLatToWorldXZ(
 }
 
 /**
+ * Inverse projection: IR normalized coordinates back to WGS84 (lon, lat).
+ * Used to expose real-world coordinates of featured claimable buildings.
+ */
+export function irToLonLat(
+  pt: [number, number],
+  bounds: GeoBounds,
+  coordSpace: { width: number; height: number }
+): [number, number] {
+  const [xMin, yMin] = lonLatToMercator(bounds.min_lon, bounds.min_lat);
+  const [xMax, yMax] = lonLatToMercator(bounds.max_lon, bounds.max_lat);
+  const nx = pt[0] / coordSpace.width;
+  const ny = pt[1] / coordSpace.height;
+  const mx = xMin + nx * (xMax - xMin);
+  const my = yMin + (1 - ny) * (yMax - yMin);
+  const lon = (mx / (Math.PI * EARTH_RADIUS_M)) * 180;
+  const lat = (Math.atan(Math.sinh(my / EARTH_RADIUS_M)) * 180) / Math.PI;
+  return [Number(lon.toFixed(6)), Number(lat.toFixed(6))];
+}
+
+/**
  * Perpendicular distance from point p to segment ab.
  */
 function perpendicularDistance(

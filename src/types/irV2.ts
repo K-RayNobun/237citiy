@@ -30,6 +30,8 @@ export interface IrPolygonFeature {
   label: string | null;
   confidence: number;
   layer?: number;
+  /** Sous-type de zone verte (parc, pelouse, terrain, cimetière, mangrove) */
+  green_kind?: 'park' | 'grass' | 'pitch' | 'cemetery' | 'wetland';
 }
 
 export interface IrBuildingFootprint {
@@ -39,6 +41,10 @@ export interface IrBuildingFootprint {
   levels?: number;
   label: string | null;
   confidence: number;
+  /** Bâtiment « spécifique » réclamable par un commerce (~5% de l'inventaire) */
+  featured?: boolean;
+  /** Catégorie commerciale indicative pour la couleur du bâtiment réclamé */
+  category?: 'cafe' | 'restaurant' | 'mode' | 'tech' | 'beaute' | 'services';
 }
 
 export interface IrRoadFeature {

@@ -13,6 +13,21 @@ import {
 export const WORLD_MAX_SPAN = 132;
 export const UNIFORM_BUILDING_HEIGHT = 1.45;
 
+export type FeaturedCategory = 'cafe' | 'restaurant' | 'mode' | 'tech' | 'beaute' | 'services';
+
+/** Bâtiment « spécifique » réclamable, rendu en couleur et cliquable. */
+export interface IrFeaturedRef {
+  id: string;
+  category: FeaturedCategory;
+  label: string | null;
+  worldPos: THREE.Vector3;
+  size: { w: number; d: number };
+  worldPoints: Array<[number, number]>;
+  meshIndex: number;
+  triStart: number;
+  triEnd: number;
+}
+
 export interface IrBuildingSceneRef {
   id: string;
   record: BuildingRecord;
@@ -35,6 +50,14 @@ export interface BuiltIrDiorama {
   districtLabels: THREE.Sprite[];
   boardW: number;
   boardD: number;
+  /** Bâtiments réclamables (~5% de l'inventaire OSM), fusionnés par catégorie */
+  featuredRefs: IrFeaturedRef[];
+  /** Meshes fusionnés par catégorie — cibles du raycast (faceIndex → triangle → ref) */
+  featuredMeshes: THREE.Mesh[];
+  /** Par mesh: index de triangle → index dans featuredRefs */
+  featuredTriMaps: Array<Uint32Array>;
+  /** Surbrillance dynamique (survol / sélection) d'un bâtiment réclamable */
+  setFeaturedHighlight: (hovered: IrFeaturedRef | null, selected: IrFeaturedRef | null) => void;
   dispose: () => void;
 }
 
@@ -325,14 +348,31 @@ export function buildUnifiedIrDiorama(
     root.add(mesh);
   }
 
-  // 4) Parks layer (exact polygons extruded into lush green terraces)
-  const parkMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: pal.parks,
-      roughness: 0.88,
-      metalness: 0.0,
-    })
-  );
+  // 4) Parks layer (exact polygons extruded into lush green terraces, tinted per green_kind)
+  const baseParkColor = new THREE.Color(pal.parks);
+  const greenTints: Record<string, THREE.Color> = {
+    park: baseParkColor.clone(),
+    grass: baseParkColor.clone().offsetHSL(0.02, -0.05, 0.06),
+    pitch: baseParkColor.clone().offsetHSL(-0.015, 0.06, 0.02),
+    cemetery: baseParkColor.clone().offsetHSL(0.01, -0.1, -0.045),
+    wetland: baseParkColor.clone().offsetHSL(-0.09, 0.02, -0.01),
+  };
+  const parkMats = new Map<string, THREE.MeshStandardMaterial>();
+  const getGreenMat = (kind: string | undefined): THREE.MeshStandardMaterial => {
+    const key = kind ?? 'grass';
+    let mat = parkMats.get(key);
+    if (!mat) {
+      mat = trackMat(
+        new THREE.MeshStandardMaterial({
+          color: greenTints[key] ?? greenTints.grass,
+          roughness: 0.88,
+          metalness: 0.0,
+        })
+      );
+      parkMats.set(key, mat);
+    }
+    return mat;
+  };
   const parkCenters: Array<[number, number]> = [];
   for (const pf of ir.layers.parks) {
     if (pf.points.length < 3) continue;
@@ -355,7 +395,7 @@ export function buildUnifiedIrDiorama(
       new THREE.ExtrudeGeometry(shape, { depth: 0.14, bevelEnabled: false })
     );
     geo.rotateX(-Math.PI / 2);
-    const mesh = new THREE.Mesh(geo, parkMat);
+    const mesh = new THREE.Mesh(geo, getGreenMat((pf as { green_kind?: string }).green_kind));
     mesh.position.y = 0.0;
     mesh.receiveShadow = true;
     root.add(mesh);
@@ -372,6 +412,12 @@ export function buildUnifiedIrDiorama(
     secondary_0: { halfWidth: 0.62, y: 0.072, color: pal.road_secondary, segments: [] },
     secondary_1: { halfWidth: 0.66, y: 0.32, color: pal.road_secondary, segments: [] },
     local_0: { halfWidth: 0.36, y: 0.056, color: pal.road_local, segments: [] },
+    path_0: {
+      halfWidth: 0.14,
+      y: 0.05,
+      color: `#${new THREE.Color(pal.road_local).offsetHSL(0, -0.08, -0.06).getHexString()}`,
+      segments: [],
+    },
   };
   const stripeSegments: Array<Array<[number, number]>> = [];
   const taxiSpots: Array<{ x: number; z: number; rotY: number }> = [];
@@ -380,6 +426,7 @@ export function buildUnifiedIrDiorama(
     const isMajor = r.class === 'motorway' || r.class === 'trunk' || r.class === 'primary';
     const isMid = r.class === 'secondary' || r.class === 'tertiary';
     const elevated = r.layer > 0;
+    if (r.class === 'footway') return 'path_0';
     if (isMajor) return elevated ? 'major_1' : 'major_0';
     if (isMid) return elevated ? 'secondary_1' : 'secondary_0';
     return 'local_0';
@@ -508,6 +555,8 @@ export function buildUnifiedIrDiorama(
   const grayGeos: THREE.BufferGeometry[] = [];
   for (const fb of ir.layers.buildings) {
     if (fb.points.length < 3) continue;
+    // Featured claimable buildings are rendered separately in category colors
+    if (fb.featured) continue;
     const worldPts = fb.points.map((pt) => irToWorldXZ(pt, coord_space, WORLD_MAX_SPAN));
     let cx = 0;
     let cz = 0;
@@ -581,6 +630,242 @@ export function buildUnifiedIrDiorama(
       root.add(grayMesh);
     }
   }
+
+  // 6b) Featured claimable buildings (~5% of the OSM inventory): merged into one
+  // mesh per category (6 draw calls for ~700 buildings) with a triangle-index pick
+  // map so each colored block stays individually hoverable & clickable.
+  const featuredRefs: IrFeaturedRef[] = [];
+  const featuredMeshes: THREE.Mesh[] = [];
+  const featuredTriMaps: Array<Uint32Array> = [];
+  {
+    const buckets = new Map<FeaturedCategory, Array<{ geo: THREE.BufferGeometry; ref: IrFeaturedRef }>>();
+    for (const fb of ir.layers.buildings) {
+      if (!fb.featured || !fb.category || fb.points.length < 3) continue;
+      const worldPts = fb.points.map((pt) => irToWorldXZ(pt, coord_space, WORLD_MAX_SPAN));
+      let cx = 0;
+      let cz = 0;
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      for (const [wx, wz] of worldPts) {
+        cx += wx;
+        cz += wz;
+        if (wx < minX) minX = wx;
+        if (wx > maxX) maxX = wx;
+        if (wz < minZ) minZ = wz;
+        if (wz > maxZ) maxZ = wz;
+      }
+      cx /= worldPts.length;
+      cz /= worldPts.length;
+      if (Math.abs(cx) > boardW / 2 - 0.6 || Math.abs(cz) > boardD / 2 - 0.6) continue;
+      const fw = maxX - minX;
+      const fd = maxZ - minZ;
+      if (Math.min(fw, fd) < 0.22 || Math.max(fw, fd) < 0.32) continue;
+
+      // Never duplicate an already referenced pastel shop spot
+      const overlapsActive = activeWorldPositions.some(
+        (ap) => Math.hypot(ap.x - cx, ap.z - cz) < 0.92
+      );
+      if (overlapsActive) continue;
+
+      try {
+        const shape = new THREE.Shape();
+        worldPts.forEach(([wx, wz], idx) => {
+          if (idx === 0) shape.moveTo(wx, -wz);
+          else shape.lineTo(wx, -wz);
+        });
+        shape.closePath();
+        const eg = new THREE.ExtrudeGeometry(shape, {
+          depth: UNIFORM_BUILDING_HEIGHT,
+          bevelEnabled: false,
+        });
+        eg.rotateX(-Math.PI / 2);
+        const nonIndexed = eg.index ? eg.toNonIndexed() : eg;
+        if (nonIndexed !== eg) eg.dispose();
+
+        const cat = fb.category as FeaturedCategory;
+        const ref: IrFeaturedRef = {
+          id: fb.id,
+          category: cat,
+          label: fb.label,
+          worldPos: new THREE.Vector3(cx, 0, cz),
+          size: { w: fw, d: fd },
+          worldPoints: worldPts,
+          meshIndex: -1,
+          triStart: 0,
+          triEnd: 0,
+        };
+        let bucket = buckets.get(cat);
+        if (!bucket) {
+          bucket = [];
+          buckets.set(cat, bucket);
+        }
+        bucket.push({ geo: nonIndexed, ref });
+      } catch {
+        // Skip degenerate rings safely
+      }
+    }
+
+    let meshIdx = 0;
+    for (const [cat, items] of buckets) {
+      // Triangle counts must be captured BEFORE merging & disposing the sources
+      const triCounts = items.map((it) => it.geo.attributes.position.count / 3);
+      const geos = items.map((it) => it.geo);
+      const merged = mergeGeometries(geos, false);
+      geos.forEach((g) => g.dispose());
+      if (!merged) continue;
+      trackGeo(merged);
+      const catColor = CATEGORY_META[cat].color;
+      const catMat = trackMat(
+        new THREE.MeshStandardMaterial({
+          color: catColor,
+          roughness: 0.62,
+          metalness: 0.04,
+          bumpMap: plasterBump,
+          bumpScale: 0.016,
+        })
+      );
+      const mesh = new THREE.Mesh(merged, catMat);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.userData.featuredMeshIndex = meshIdx;
+      root.add(mesh);
+      featuredMeshes.push(mesh);
+
+      // Triangle ranges → featuredRefs index (mergeGeometries preserves order)
+      let triCursor = 0;
+      const triMap: number[] = [];
+      items.forEach((it, i) => {
+        const triCount = triCounts[i];
+        it.ref.meshIndex = meshIdx;
+        it.ref.triStart = triCursor;
+        it.ref.triEnd = triCursor + triCount;
+        const refIdx = featuredRefs.length;
+        featuredRefs.push(it.ref);
+        for (let t = 0; t < triCount; t++) triMap.push(refIdx);
+        triCursor += triCount;
+      });
+      featuredTriMaps.push(new Uint32Array(triMap));
+      meshIdx++;
+    }
+  }
+
+  // 6c) Hover / selection highlight for featured claimable buildings
+  const overlayMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: '#FFFFFF',
+      transparent: true,
+      opacity: 0.38,
+      emissive: '#FFFFFF',
+      emissiveIntensity: 0.22,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+    })
+  );
+  let overlayMesh: THREE.Mesh | null = null;
+
+  const ringGeo = trackGeo(new THREE.RingGeometry(0.86, 1.0, 36));
+  ringGeo.rotateX(-Math.PI / 2);
+  const ringMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: '#D4A143',
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    })
+  );
+  const ringMesh = new THREE.Mesh(ringGeo, ringMat);
+  ringMesh.visible = false;
+  ringMesh.renderOrder = 12;
+  root.add(ringMesh);
+
+  const signTextures = new Map<string, THREE.Texture>();
+  const signMat = trackMat(
+    new THREE.SpriteMaterial({
+      map: null,
+      transparent: true,
+      depthTest: false,
+      fog: false,
+      toneMapped: false,
+    })
+  );
+  const signSprite = new THREE.Sprite(signMat);
+  signSprite.visible = false;
+  signSprite.renderOrder = 22;
+  signSprite.scale.set(3.4, 0.98, 1);
+  root.add(signSprite);
+
+  const setFeaturedHighlight = (
+    hovered: IrFeaturedRef | null,
+    selected: IrFeaturedRef | null
+  ) => {
+    if (overlayMesh) {
+      root.remove(overlayMesh);
+      overlayMesh.geometry.dispose();
+      overlayMesh = null;
+    }
+    if (hovered) {
+      try {
+        const shape = new THREE.Shape();
+        hovered.worldPoints.forEach(([wx, wz], idx) => {
+          if (idx === 0) shape.moveTo(wx, -wz);
+          else shape.lineTo(wx, -wz);
+        });
+        shape.closePath();
+        const eg = new THREE.ExtrudeGeometry(shape, {
+          depth: UNIFORM_BUILDING_HEIGHT + 0.055,
+          bevelEnabled: false,
+        });
+        eg.rotateX(-Math.PI / 2);
+        overlayMesh = new THREE.Mesh(eg, overlayMat);
+        overlayMesh.renderOrder = 11;
+        root.add(overlayMesh);
+      } catch {
+        // ignore degenerate ring
+      }
+    }
+
+    const target = hovered ?? selected;
+    if (target) {
+      ringMesh.visible = true;
+      ringMesh.position.set(target.worldPos.x, 0.15, target.worldPos.z);
+      const r = Math.max(target.size.w, target.size.d) * 0.85 + 0.5;
+      ringMesh.scale.set(r, 1, r);
+      const isSel = selected !== null && target.id === selected.id;
+      ringMat.color.set(isSel ? '#D4A143' : '#64748B');
+      ringMat.opacity = isSel ? 0.9 : 0.55;
+
+      let tex = signTextures.get(target.id);
+      if (!tex) {
+        tex = createSignboardTexture({
+          title: target.label ?? 'Emplacement à réclamer',
+          subtitle: `${CATEGORY_META[target.category].label} · Disponible`,
+          accentColor: CATEGORY_META[target.category].color,
+          isBoosted: false,
+          isMulti: false,
+        });
+        tex.anisotropy = 4;
+        signTextures.set(target.id, tex);
+        disposables.push(tex);
+      }
+      signMat.map = tex;
+      signMat.needsUpdate = true;
+      signSprite.visible = true;
+      signSprite.position.set(
+        target.worldPos.x,
+        UNIFORM_BUILDING_HEIGHT + 2.0,
+        target.worldPos.z
+      );
+      const isSelScale = isSel ? 1.16 : 1.0;
+      signSprite.scale.set(3.4 * isSelScale, 0.98 * isSelScale, 1);
+    } else {
+      ringMesh.visible = false;
+      signSprite.visible = false;
+    }
+  };
 
   // 7) Shared materials for active pastel referenced buildings
   const plinthMat = trackMat(
@@ -735,6 +1020,10 @@ export function buildUnifiedIrDiorama(
     districtLabels,
     boardW,
     boardD,
+    featuredRefs,
+    featuredMeshes,
+    featuredTriMaps,
+    setFeaturedHighlight,
     dispose: () => {
       for (const d of disposables) d.dispose();
     },

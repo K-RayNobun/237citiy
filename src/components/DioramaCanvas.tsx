@@ -10,6 +10,7 @@ import {
   buildUnifiedIrDiorama,
   type BuiltIrDiorama,
   type IrBuildingSceneRef,
+  type IrFeaturedRef,
 } from '../scene/buildIrDiorama';
 
 export type CameraPreset = 'isometric' | 'overview' | 'street';
@@ -21,9 +22,11 @@ interface DioramaCanvasProps {
   buildings: BuildingRecord[];
   matchedBuildingIds: Set<string>;
   selectedBuildingId: string | null;
+  selectedFeaturedId: string | null;
   cameraPreset: CameraPreset;
   navMode: NavMode;
   onSelectBuilding: (building: BuildingRecord | null) => void;
+  onSelectFeatured: (featured: IrFeaturedRef | null) => void;
   resetTrigger: number;
 }
 
@@ -69,23 +72,32 @@ export function DioramaCanvas({
   buildings,
   matchedBuildingIds,
   selectedBuildingId,
+  selectedFeaturedId,
   cameraPreset,
   navMode,
   onSelectBuilding,
+  onSelectFeatured,
   resetTrigger,
 }: DioramaCanvasProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
 
   const onSelectRef = useRef(onSelectBuilding);
+  const onSelectFeaturedRef = useRef(onSelectFeatured);
   const matchedIdsRef = useRef(matchedBuildingIds);
   const selectedIdRef = useRef(selectedBuildingId);
+  const selectedFeaturedIdRef = useRef(selectedFeaturedId);
   const hoveredIdRef = useRef<string | null>(null);
+  const hoveredFeaturedRef = useRef<IrFeaturedRef | null>(null);
   const navModeRef = useRef<NavMode>(navMode);
 
   useEffect(() => {
     onSelectRef.current = onSelectBuilding;
   }, [onSelectBuilding]);
+
+  useEffect(() => {
+    onSelectFeaturedRef.current = onSelectFeatured;
+  }, [onSelectFeatured]);
 
   useEffect(() => {
     matchedIdsRef.current = matchedBuildingIds;
@@ -95,12 +107,17 @@ export function DioramaCanvas({
     selectedIdRef.current = selectedBuildingId;
   }, [selectedBuildingId]);
 
+  useEffect(() => {
+    selectedFeaturedIdRef.current = selectedFeaturedId;
+  }, [selectedFeaturedId]);
+
   const apiRef = useRef<{
     rebuildScene: (ir: MapIrV2, list: BuildingRecord[]) => void;
     updateHighlights: () => void;
     setNavMode: (mode: NavMode) => void;
     flyTo: (pos: [number, number, number], target: [number, number, number]) => void;
     getBuildingRef: (id: string) => IrBuildingSceneRef | undefined;
+    focusFeatured: (id: string | null) => void;
     requestRender: () => void;
   } | null>(null);
 
@@ -210,6 +227,8 @@ export function DioramaCanvas({
     let renderBusy = false;
     let renderDirty = false;
     let lastTime = performance.now();
+    // Held keyboard actions for continuous zoom-adaptive movement
+    const heldKeys = new Set<'fwd' | 'back' | 'left' | 'right'>();
 
     function afterDraw(cb: () => void) {
       const gl = renderer.getContext() as WebGL2RenderingContext;
@@ -318,6 +337,36 @@ export function DioramaCanvas({
         const dt = Math.min((now - lastTime) / 1000, 0.05);
         lastTime = now;
 
+        // Continuous zoom-adaptive keyboard navigation (point-to-point movement)
+        if (heldKeys.size > 0) {
+          let forward = 0;
+          let right = 0;
+          if (heldKeys.has('fwd')) forward += 1;
+          if (heldKeys.has('back')) forward -= 1;
+          if (heldKeys.has('right')) right += 1;
+          if (heldKeys.has('left')) right -= 1;
+          if (forward !== 0 || right !== 0) {
+            const dist = camera.position.distanceTo(controls.target);
+            // Speed scales with zoom level: fast when zoomed out, precise when close
+            const speed = Math.min(150, Math.max(3.5, dist * 0.85));
+            const viewDir = new THREE.Vector3();
+            camera.getWorldDirection(viewDir);
+            viewDir.y = 0;
+            if (viewDir.lengthSq() < 0.0001) viewDir.set(0, 0, -1);
+            viewDir.normalize();
+            const rightDir = new THREE.Vector3()
+              .crossVectors(viewDir, new THREE.Vector3(0, 1, 0))
+              .normalize();
+            const move = viewDir
+              .multiplyScalar(forward * speed * dt)
+              .add(rightDir.multiplyScalar(right * speed * dt));
+            camera.position.add(move);
+            controls.target.add(move);
+            activeTransition = false;
+            renderDirty = true;
+          }
+        }
+
         if (activeTransition) {
           if (isSoftwareGl) {
             camera.position.copy(_camTargetPos);
@@ -379,12 +428,29 @@ export function DioramaCanvas({
       requestRender();
     }
 
+    function focusFeatured(id: string | null) {
+      if (!currentDiorama) return;
+      const ref = id
+        ? currentDiorama.featuredRefs.find((r) => r.id === id) ?? null
+        : null;
+      currentDiorama.setFeaturedHighlight(hoveredFeaturedRef.current, ref);
+      if (ref) {
+        const span = Math.max(ref.size.w, ref.size.d);
+        const dist = Math.max(7.5, span * 4.2);
+        flyTo(
+          [ref.worldPos.x + dist * 0.72, Math.max(4.2, span * 2.6), ref.worldPos.z + dist * 0.86],
+          [ref.worldPos.x, 1.0, ref.worldPos.z]
+        );
+      }
+    }
+
     apiRef.current = {
       rebuildScene,
       updateHighlights,
       setNavMode: applyNavMode,
       flyTo,
       getBuildingRef: (id: string) => currentDiorama?.buildingRefs.find((r) => r.id === id),
+      focusFeatured,
       requestRender,
     };
 
@@ -405,51 +471,102 @@ export function DioramaCanvas({
     controls.addEventListener('end', onControlEnd);
     controls.addEventListener('change', onControlChange);
 
-    // Free keyboard panning with Arrow keys or WASD across the whole Douala map
-    const onKeyDownPan = (e: KeyboardEvent) => {
+    // Free keyboard navigation: ZQSD / WASD / arrows move point-to-point with speed
+    // automatically adapted to the current zoom level; +/- zooms; mouse cursor orbits 360°.
+    const KEY_ACTIONS: Record<string, 'fwd' | 'back' | 'left' | 'right'> = {
+      arrowup: 'fwd',
+      w: 'fwd',
+      z: 'fwd',
+      arrowdown: 'back',
+      s: 'back',
+      arrowleft: 'left',
+      a: 'left',
+      q: 'left',
+      arrowright: 'right',
+      d: 'right',
+    };
+
+    const onKeyDownNav = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       const key = e.key.toLowerCase();
-      let forward = 0;
-      let right = 0;
-      if (key === 'arrowup' || key === 'w') forward = 1;
-      else if (key === 'arrowdown' || key === 's') forward = -1;
-      else if (key === 'arrowright' || key === 'd') right = 1;
-      else if (key === 'arrowleft' || key === 'a') right = -1;
-      else return;
+      const action = KEY_ACTIONS[key];
+      if (action) {
+        e.preventDefault();
+        if (!heldKeys.has(action)) {
+          heldKeys.add(action);
+          requestRender();
+        }
+        return;
+      }
+      // Zoom in / out from the keyboard (laptops without a wheel)
+      if (key === '+' || key === '=' || key === 'add') {
+        e.preventDefault();
+        dollyCamera(0.82);
+        return;
+      }
+      if (key === '-' || key === '_' || key === 'subtract') {
+        e.preventDefault();
+        dollyCamera(1.22);
+        return;
+      }
+    };
+    const onKeyUpNav = (e: KeyboardEvent) => {
+      const action = KEY_ACTIONS[e.key.toLowerCase()];
+      if (action) heldKeys.delete(action);
+    };
+    const onBlurClearKeys = () => heldKeys.clear();
 
-      e.preventDefault();
+    function dollyCamera(factor: number) {
       activeTransition = false;
-      const step = Math.max(2.5, camera.position.distanceTo(controls.target) * 0.14);
-      const viewDir = new THREE.Vector3();
-      camera.getWorldDirection(viewDir);
-      viewDir.y = 0;
-      if (viewDir.lengthSq() < 0.0001) viewDir.set(0, 0, -1);
-      viewDir.normalize();
-      const rightDir = new THREE.Vector3().crossVectors(viewDir, new THREE.Vector3(0, 1, 0)).normalize();
-      const move = viewDir.multiplyScalar(forward * step).add(rightDir.multiplyScalar(right * step));
-      camera.position.add(move);
-      controls.target.add(move);
-      clampPanToBoard();
+      const offset = camera.position.clone().sub(controls.target);
+      let len = offset.length() * factor;
+      len = Math.max(controls.minDistance, Math.min(controls.maxDistance, len));
+      camera.position.copy(controls.target).add(offset.setLength(len));
       controls.update();
       requestRender();
-    };
-    window.addEventListener('keydown', onKeyDownPan);
+    }
+
+    window.addEventListener('keydown', onKeyDownNav);
+    window.addEventListener('keyup', onKeyUpNav);
+    window.addEventListener('blur', onBlurClearKeys);
 
     const raycaster = new THREE.Raycaster();
     let downX = 0;
     let downY = 0;
     let lastHoverCheck = 0;
 
-    const getHitBuildingId = (clientX: number, clientY: number): string | null => {
-      if (!currentDiorama) return null;
+    interface PickResult {
+      buildingId: string | null;
+      featured: IrFeaturedRef | null;
+    }
+
+    const pickAt = (clientX: number, clientY: number): PickResult => {
+      if (!currentDiorama) return { buildingId: null, featured: null };
       const rect = renderer.domElement.getBoundingClientRect();
       _pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
       _pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
       raycaster.setFromCamera(_pointer, camera);
-      const hits = raycaster.intersectObjects(currentDiorama.interactiveMeshes, false);
-      if (hits.length === 0) return null;
-      return (hits[0].object.userData.buildingId as string | undefined) ?? null;
+      const targets: THREE.Object3D[] = [
+        ...currentDiorama.interactiveMeshes,
+        ...currentDiorama.featuredMeshes,
+      ];
+      const hits = raycaster.intersectObjects(targets, false);
+      for (const hit of hits) {
+        // Featured merged category mesh → triangle-index pick map
+        const meshIdx = hit.object.userData.featuredMeshIndex;
+        if (typeof meshIdx === 'number' && hit.faceIndex != null) {
+          const triMap = currentDiorama.featuredTriMaps[meshIdx];
+          const refIdx = triMap ? triMap[hit.faceIndex] : undefined;
+          if (refIdx !== undefined && currentDiorama.featuredRefs[refIdx]) {
+            return { buildingId: null, featured: currentDiorama.featuredRefs[refIdx] };
+          }
+          continue;
+        }
+        const bid = hit.object.userData.buildingId as string | undefined;
+        if (bid) return { buildingId: bid, featured: null };
+      }
+      return { buildingId: null, featured: null };
     };
 
     const onPointerDown = (e: PointerEvent) => {
@@ -458,29 +575,48 @@ export function DioramaCanvas({
     };
     const onPointerMove = (e: PointerEvent) => {
       const now = performance.now();
-      if (now - lastHoverCheck < 55) return;
+      if (now - lastHoverCheck < 70) return;
       lastHoverCheck = now;
-      const hitId = getHitBuildingId(e.clientX, e.clientY);
-      const hitRef = hitId
-        ? currentDiorama?.buildingRefs.find((r) => r.id === hitId)
+      const hit = pickAt(e.clientX, e.clientY);
+      const hitRef = hit.buildingId
+        ? currentDiorama?.buildingRefs.find((r) => r.id === hit.buildingId)
         : undefined;
       const nextHover = hitRef && !hitRef.isGray ? hitRef.id : null;
-      if (nextHover !== hoveredIdRef.current) {
+      const nextFeaturedHover = hit.featured;
+      if (nextHover !== hoveredIdRef.current || nextFeaturedHover?.id !== hoveredFeaturedRef.current?.id) {
         hoveredIdRef.current = nextHover;
-        renderer.domElement.style.cursor = nextHover ? 'pointer' : 'grab';
+        hoveredFeaturedRef.current = nextFeaturedHover;
+        renderer.domElement.style.cursor = nextHover || nextFeaturedHover ? 'pointer' : 'grab';
+        if (currentDiorama) {
+          const selectedRef = selectedFeaturedIdRef.current
+            ? currentDiorama.featuredRefs.find((r) => r.id === selectedFeaturedIdRef.current)
+            : undefined;
+          currentDiorama.setFeaturedHighlight(
+            nextFeaturedHover,
+            selectedRef ?? null
+          );
+        }
         updateHighlights();
         requestRender();
       }
     };
     const onPointerUp = (e: PointerEvent) => {
       if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
-      const hitId = getHitBuildingId(e.clientX, e.clientY);
-      if (!hitId) {
-        onSelectRef.current(null);
+      const hit = pickAt(e.clientX, e.clientY);
+      if (hit.featured) {
+        onSelectFeaturedRef.current(hit.featured);
         return;
       }
-      const ref = currentDiorama?.buildingRefs.find((r) => r.id === hitId);
-      if (ref && !ref.isGray) onSelectRef.current(ref.record);
+      if (!hit.buildingId) {
+        onSelectRef.current(null);
+        onSelectFeaturedRef.current(null);
+        return;
+      }
+      const ref = currentDiorama?.buildingRefs.find((r) => r.id === hit.buildingId);
+      if (ref && !ref.isGray) {
+        onSelectFeaturedRef.current(null);
+        onSelectRef.current(ref.record);
+      }
     };
 
     const onContextLost = (e: Event) => {
@@ -512,7 +648,9 @@ export function DioramaCanvas({
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       window.removeEventListener('resize', handleResize);
-      window.removeEventListener('keydown', onKeyDownPan);
+      window.removeEventListener('keydown', onKeyDownNav);
+      window.removeEventListener('keyup', onKeyUpNav);
+      window.removeEventListener('blur', onBlurClearKeys);
       controls.removeEventListener('start', onControlStart);
       controls.removeEventListener('end', onControlEnd);
       controls.removeEventListener('change', onControlChange);
@@ -566,6 +704,12 @@ export function DioramaCanvas({
     apiRef.current?.requestRender();
   }, [matchedBuildingIds, selectedBuildingId]);
 
+  // Focus the camera & highlight ring on a selected claimable featured building
+  useEffect(() => {
+    apiRef.current?.focusFeatured(selectedFeaturedId);
+    apiRef.current?.requestRender();
+  }, [selectedFeaturedId, mapIr]);
+
   return (
     <div
       className="relative w-full h-full overflow-hidden select-none"
@@ -573,6 +717,7 @@ export function DioramaCanvas({
       data-district={district.id}
       data-ir-hash={mapIr.meta.geometry_hash}
       data-selected-building={selectedBuildingId ?? ''}
+      data-selected-featured={selectedFeaturedId ?? ''}
       data-active-count={matchedBuildingIds.size}
       data-camera-preset={cameraPreset}
       data-nav-mode={navMode}
