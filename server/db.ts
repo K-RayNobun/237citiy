@@ -135,6 +135,34 @@ export const MIGRATIONS: Migration[] = [
     CREATE INDEX IF NOT EXISTS idx_reviews_place ON reviews(osm_id);
     `,
   },
+  {
+    // Correctif revue stricte — l'ancien `osm_id TEXT UNIQUE` rendait un
+    // bâtiment à jamais irrécupérable après l'annulation de sa revendication
+    // (INSERT rejeté par la contrainte alors que le code autorise le
+    // statut cancelled à libérer la place). Rebuild de table : l'unicité
+    // passe sur un index partiel ne couvrant que les statuts bloquants.
+    name: '003_claims_reusable_osm',
+    sql: `
+    CREATE TABLE claims_new (
+      id INTEGER PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id),
+      osm_id TEXT NOT NULL,
+      pack TEXT NOT NULL,
+      status TEXT NOT NULL,
+      monthly_xaf INTEGER,
+      payment_ref TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    INSERT INTO claims_new (id, user_id, osm_id, pack, status, monthly_xaf, payment_ref, created_at, updated_at)
+      SELECT id, user_id, osm_id, pack, status, monthly_xaf, payment_ref, created_at, updated_at FROM claims;
+    DROP TABLE claims;
+    ALTER TABLE claims_new RENAME TO claims;
+    CREATE INDEX IF NOT EXISTS idx_claims_user ON claims(user_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_claims_osm_active
+      ON claims(osm_id) WHERE status IN ('pending_payment','active','suspended');
+    `,
+  },
 ];
 
 /** Applique les migrations manquantes (idempotent). */

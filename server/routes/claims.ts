@@ -5,6 +5,7 @@ import { ApiError, badRequest, unauthorized, wrap } from '../http';
 import { rateLimit } from '../rateLimit';
 import { audit } from '../audit';
 import { awardXp } from '../users';
+import { verifyPaymentSignature } from '../security';
 import type { SessionUser } from '../sessions';
 
 /**
@@ -70,6 +71,85 @@ export function createClaimsRouter(): Router {
       res.json({ packs: CLAIM_PACKS });
     }
   );
+
+  /** Webhook agrégateur signé HMAC — amélioration 5.
+   *
+   * POST /api/v1/claims/webhooks/payments
+   * En-têtes : x-ddm-signature: sha256=<hmac du corps brut>
+   * Corps : { "ref": "MOMO-XXXXXX", "status": "success" | "failed" }
+   *
+   * Idempotent : un webhook rejoué sur une revendication déjà traitée
+   * renvoie 200 { idempotent: true } sans effet de bord.
+   */
+  r.post(
+    '/webhooks/payments',
+    wrap(async (req, res) => {
+      rateLimit(req, 'webhook-payments', { windowSec: 60, max: 60 });
+      if (!verifyPaymentSignature(req)) {
+        throw new ApiError(
+          401,
+          'invalid_signature',
+          'Signature de webhook invalide ou absente.'
+        );
+      }
+      const parsed = z
+        .object({
+          ref: z.string().regex(/^MOMO-[A-Z0-9]{4,12}$/),
+          status: z.enum(['success', 'failed']),
+        })
+        .safeParse(req.body);
+      if (!parsed.success) throw badRequest('Corps de webhook invalide.');
+      const { ref, status } = parsed.data;
+
+      const db = getDb();
+      const claim = db
+        .prepare('SELECT * FROM claims WHERE payment_ref = ?')
+        .get(ref) as ClaimRow | undefined;
+
+      // Idempotence : webhook rejoué sur une revendication déjà traitée.
+      if (!claim || claim.status !== 'pending_payment') {
+        if (claim) {
+          res.json({ ok: true, idempotent: true, claim_status: claim.status });
+          return;
+        }
+        throw new ApiError(404, 'not_found', `Référence ${ref} inconnue.`);
+      }
+
+      const now = new Date().toISOString();
+      if (status === 'failed') {
+        db.prepare(`UPDATE claims SET status = 'cancelled', updated_at = ? WHERE id = ?`).run(
+          now,
+          claim.id
+        );
+        audit('claim.webhook_failed', claim.user_id, { osm_id: claim.osm_id, ref });
+        res.json({ ok: true, cancelled: true });
+        return;
+      }
+
+      db.prepare(`UPDATE claims SET status = 'active', updated_at = ? WHERE id = ?`).run(
+        now,
+        claim.id
+      );
+      const wasCitizen =
+        (
+          db.prepare('SELECT role FROM users WHERE id = ?').get(claim.user_id) as
+            | { role: string }
+            | undefined
+        )?.role === 'citizen';
+      if (wasCitizen) {
+        db.prepare(`UPDATE users SET role = 'merchant' WHERE id = ?`).run(claim.user_id);
+      }
+      awardXp(claim.user_id, CLAIM_XP, 'claim.active');
+      audit('claim.webhook_confirmed', claim.user_id, {
+        osm_id: claim.osm_id,
+        amount: claim.monthly_xaf,
+        ref,
+        promoted_merchant: wasCitizen,
+      });
+      res.json({ ok: true, claim_status: 'active', promoted_to_merchant: wasCitizen });
+    })
+  );
+
 
   // Toutes les autres routes réclamation exigent une session.
   r.use((req, _res, next) => {
@@ -142,10 +222,24 @@ export function createClaimsRouter(): Router {
     })
   );
 
-  /** Confirmation de paiement (webhook agrégateur simulé). */
+  /** Confirmation de paiement.
+   *
+   * Amélioration 5 — en production (PAYMENT_SANDBOX=false), cette route
+   * utilisateur est désactivée : seule le webhook signé
+   * POST /api/v1/claims/webhooks/payments peut activer une vitrine. En
+   * sandbox (défaut, dev/tests), le marchand confirme lui-même sa
+   * référence MOMO simulée.
+   */
   r.post(
     '/:id/confirm-payment',
     wrap(async (req, res) => {
+      if (process.env.PAYMENT_SANDBOX === 'false') {
+        throw new ApiError(
+          403,
+          'sandbox_disabled',
+          'Confirmation directe désactivée : le paiement est confirmé par le webhook de l’agrégateur.'
+        );
+      }
       const db = getDb();
       const claim = db
         .prepare('SELECT * FROM claims WHERE id = ? AND user_id = ?')

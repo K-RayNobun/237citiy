@@ -81,6 +81,14 @@ SESSION_SECRET="…"                    # ≥ 16 caractères, requis en producti
 OTP_SECRET="…"                        # ≥ 16 caractères, requis en production
 SMS_PROVIDER="mock"                   # mock (défaut) | twilio
 # TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN / TWILIO_FROM si SMS_PROVIDER=twilio
+
+# Amélioration 5 — durcissement transport
+TRUST_PROXY="1"                       # nb de sauts / IP du reverse-proxy (défaut : désactivé)
+PAYMENT_WEBHOOK_SECRET="…"            # ≥ 16 caractères, requis en production (HMAC des webhooks)
+PAYMENT_SANDBOX="true"                # "false" en production : désactive la confirmation
+                                      # directe /claims/:id/confirm-payment, seul le webhook
+                                      # signé POST /api/v1/claims/webhooks/payments active
+                                      # une vitrine (x-ddm-signature: sha256=<hmac du corps>)
 ```
 
 En mode `mock` **et** hors production, le code OTP est renvoyé dans la

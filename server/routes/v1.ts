@@ -21,9 +21,11 @@ export function createApiV1Router(): Router {
   // Cookie de session résolu sur chaque requête v1 (req.user si valide).
   router.use(attachUser);
 
-  // Cookie Secure uniquement si l'app est servie en HTTPS.
+  // Cookie Secure si l'app est servie en HTTPS (APP_URL https ou flag).
+  // Correctif revue : précédence — les deux conditions sont combinées
+  // (l'ancien `??` court-circuitait FORCE_SECURE_COOKIE quand APP_URL était défini).
   const isSecure =
-    process.env.APP_URL?.startsWith('https://') ??
+    process.env.APP_URL?.startsWith('https://') === true ||
     process.env.FORCE_SECURE_COOKIE === '1';
 
   router.get('/health', (_req, res) => {

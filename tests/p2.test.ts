@@ -27,6 +27,10 @@ let baseUrl: string;
 
 before(async () => {
   migrate(getDb());
+  // Amélioration 5 — le rate limiter lit désormais req.ip (résolu via
+  // trust proxy) : on honore X-Forwarded-For dans l'app de test pour
+  // garder la simulation d'IP distinctes entre scénarios.
+  app.set('trust proxy', true);
   app.use(express.json());
   app.use('/api/v1', createApiV1Router());
   await new Promise<void>((resolve) => {

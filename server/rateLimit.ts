@@ -14,9 +14,10 @@ interface Bucket {
 const buckets = new Map<string, Bucket>();
 
 function clientIp(req: Request): string {
-  const fwd = req.headers['x-forwarded-for'];
-  if (typeof fwd === 'string' && fwd.length > 0) return fwd.split(',')[0].trim();
-  return req.ip ?? 'unknown';
+  // Amélioration 5 — req.ip est résolu par Express selon `trust proxy`
+  // (server.ts). On ne lit plus X-Forwarded-For brut, falsifiable par le
+  // client : sans trust proxy, req.ip est l'adresse socket réelle.
+  return req.ip ?? req.socket.remoteAddress ?? 'unknown';
 }
 
 export interface RateRule {

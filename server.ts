@@ -8,6 +8,7 @@ import { cosineSimilarity } from './src/utils/filters';
 import { convertOsmToIrV2 } from './src/pipeline/irConverter';
 import { createApiV1Router } from './server/routes/v1';
 import { getDb, migrate, pruneExpired } from './server/db';
+import { securityHeaders, requireWebhookSecretInProduction } from './server/security';
 import type { BuildingRecord, DoualaDataset, GroundingSource } from './src/types/diorama';
 import type { RawOsmResponse } from './src/types/irV2';
 
@@ -190,7 +191,28 @@ async function startServer() {
   pruneTimer.unref?.();
 
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+
+  // Amélioration 5 — trust proxy borné : TRUST_PROXY (nb de sauts, IP ou
+  // CIDR du reverse-proxy). Sans cette config, Express ignore
+  // X-Forwarded-For et req.ip est l'adresse socket réelle : le rate
+  // limiter ne peut plus être spoofé par un en-tête forgé.
+  app.set('trust proxy', process.env.TRUST_PROXY ?? false);
+
+  // En-têtes de sécurité (CSP, nosniff, HSTS…) — amélioration 5.
+  app.use(securityHeaders());
+
+  // Corps brut conservé pour la vérification HMAC des webhooks paiement.
+  app.use(
+    express.json({
+      limit: '1mb',
+      verify: (req, _res, buf) => {
+        (req as unknown as { rawBody?: Buffer }).rawBody = buf;
+      },
+    })
+  );
+
+  // Amélioration 5 — refus de démarrer en production sans secret webhook.
+  requireWebhookSecretInProduction();
 
   // API versionnée — Évolution 14 (comptes, sessions, favoris…)
   app.use('/api/v1', createApiV1Router());
