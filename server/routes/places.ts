@@ -36,13 +36,38 @@ interface ReviewRow {
   rating_detail: string;
   comment: string | null;
   created_at: string;
+  /** Amélioration 2 — pondération de la note affichée par la réputation. */
+  reputation: number | null;
+}
+
+/**
+ * Amélioration 2 — poids d'un avis selon la réputation de son auteur :
+ * un contributeur régulier (réputation élevée) pèse jusqu'à 3× plus qu'un
+ * compte fraîchement créé. La réputation est gagnée en publiant des avis
+ * constructifs (+1 par lieu noté pour la première fois).
+ */
+function reviewWeight(reputation: number | null): number {
+  return 1 + Math.min(reputation ?? 0, 20) / 10;
 }
 
 function summarize(rows: ReviewRow[]) {
   if (rows.length === 0) {
-    return { count: 0, average: null, aspects: {}, distribution: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 } };
+    return {
+      count: 0,
+      average: null,
+      weighted_average: null,
+      aspects: {},
+      distribution: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 },
+    };
   }
   const sum = rows.reduce((acc, r) => acc + r.rating_overall, 0);
+  let weightedSum = 0;
+  let weightTotal = 0;
+  for (const r of rows) {
+    const w = reviewWeight(r.reputation);
+    weightedSum += r.rating_overall * w;
+    weightTotal += w;
+  }
   const distribution: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
   for (const r of rows) distribution[r.rating_overall] += 1;
 
@@ -63,6 +88,7 @@ function summarize(rows: ReviewRow[]) {
   return {
     count: rows.length,
     average: Math.round((sum / rows.length) * 10) / 10,
+    weighted_average: Math.round((weightedSum / weightTotal) * 10) / 10,
     aspects,
     distribution,
   };
@@ -86,7 +112,7 @@ export function createPlacesRouter(): Router {
       const rows = db
         .prepare(
           `SELECT r.id, r.osm_id, r.user_id, r.rating_overall, r.rating_detail, r.comment, r.created_at,
-                  u.display_name, u.level
+                  u.display_name, u.level, u.reputation
            FROM reviews r LEFT JOIN users u ON u.id = r.user_id AND u.deleted_at IS NULL
            WHERE r.osm_id = ? ORDER BY r.created_at DESC`
         )
@@ -157,6 +183,12 @@ export function createPlacesRouter(): Router {
         new Date().toISOString()
       );
       awardXp(req.user.id, REVIEW_XP, 'review.published');
+      // Amélioration 2 — la réputation devient vivante : +1 par lieu noté
+      // pour la première fois (les mises à jour n'en redonnent pas), ce qui
+      // alimente la pondération de la moyenne affichée.
+      db.prepare('UPDATE users SET reputation = reputation + 1 WHERE id = ?').run(
+        req.user.id
+      );
       audit('review.published', req.user.id, { osm_id: osmId });
       res.status(201).json({ ok: true, updated: false, xp_gained: REVIEW_XP });
     })

@@ -216,6 +216,44 @@ describe('Avis et notes (évolution 6)', () => {
     );
     assert.equal(status, 400);
   });
+
+  it('amélioration 2 — la réputation augmente et pondère la moyenne', async () => {
+    const place = 'w999000113';
+    // Auteur régulier : 3 avis publiés ailleurs → réputation 3.
+    const regular = await freshSession('693112266', '10.4.0.4');
+    for (const other of ['w888000001', 'w888000002', 'w888000003']) {
+      const res = await request(
+        'POST',
+        `/api/v1/places/${other}/reviews`,
+        { rating_overall: 4 },
+        regular
+      );
+      assert.equal(res.status, 201);
+    }
+    // Nouveau contributeur : réputation 0.
+    const fresh = await freshSession('693112277', '10.4.0.5');
+
+    // Le régulier note 5, le nouveau note 1 : brute 3.0.
+    assert.equal(
+      (await request('POST', `/api/v1/places/${place}/reviews`, { rating_overall: 5 }, regular))
+        .status,
+      201
+    );
+    assert.equal(
+      (await request('POST', `/api/v1/places/${place}/reviews`, { rating_overall: 1 }, fresh))
+        .status,
+      201
+    );
+
+    const me = await request('GET', '/api/v1/me', undefined, regular);
+    assert.equal(me.json.user.reputation, 4, '+1 de réputation par avis publié');
+
+    const list = await request('GET', `/api/v1/places/${place}/reviews`);
+    assert.equal(list.json.summary.average, 3);
+    // Poids : régulier rep 4 → 1.4 ; nouveau rep 1 → 1.1
+    // (5×1.4 + 1×1.1) / 2.5 = 3.24 → 3.2
+    assert.equal(list.json.summary.weighted_average, 3.2);
+  });
 });
 
 describe('Tableau de bord marchand (évolution 9)', () => {

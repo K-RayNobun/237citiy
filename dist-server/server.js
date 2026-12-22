@@ -518,6 +518,34 @@ var MIGRATIONS = [
     );
     CREATE INDEX IF NOT EXISTS idx_reviews_place ON reviews(osm_id);
     `
+  },
+  {
+    // Correctif revue stricte — l'ancien `osm_id TEXT UNIQUE` rendait un
+    // bâtiment à jamais irrécupérable après l'annulation de sa revendication
+    // (INSERT rejeté par la contrainte alors que le code autorise le
+    // statut cancelled à libérer la place). Rebuild de table : l'unicité
+    // passe sur un index partiel ne couvrant que les statuts bloquants.
+    name: "003_claims_reusable_osm",
+    sql: `
+    CREATE TABLE claims_new (
+      id INTEGER PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id),
+      osm_id TEXT NOT NULL,
+      pack TEXT NOT NULL,
+      status TEXT NOT NULL,
+      monthly_xaf INTEGER,
+      payment_ref TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    INSERT INTO claims_new (id, user_id, osm_id, pack, status, monthly_xaf, payment_ref, created_at, updated_at)
+      SELECT id, user_id, osm_id, pack, status, monthly_xaf, payment_ref, created_at, updated_at FROM claims;
+    DROP TABLE claims;
+    ALTER TABLE claims_new RENAME TO claims;
+    CREATE INDEX IF NOT EXISTS idx_claims_user ON claims(user_id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_claims_osm_active
+      ON claims(osm_id) WHERE status IN ('pending_payment','active','suspended');
+    `
   }
 ];
 function migrate(database = getDb()) {
@@ -708,9 +736,7 @@ import { z } from "zod";
 // server/rateLimit.ts
 var buckets = /* @__PURE__ */ new Map();
 function clientIp(req) {
-  const fwd = req.headers["x-forwarded-for"];
-  if (typeof fwd === "string" && fwd.length > 0) return fwd.split(",")[0].trim();
-  return req.ip ?? "unknown";
+  return req.ip ?? req.socket.remoteAddress ?? "unknown";
 }
 function rateLimit(req, context, rule) {
   const key = `${context}:${clientIp(req)}`;
@@ -1157,6 +1183,70 @@ function createFavoritesRouter() {
 // server/routes/claims.ts
 import { Router as Router4 } from "express";
 import { z as z3 } from "zod";
+
+// server/security.ts
+import crypto2 from "crypto";
+function securityHeaders() {
+  return (req, res, next) => {
+    const isHttps = req.secure || req.headers["x-forwarded-proto"] === "https";
+    res.setHeader(
+      "Content-Security-Policy",
+      [
+        "default-src 'self'",
+        "script-src 'self' https://maps.googleapis.com https://maps.gstatic.com",
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+        "font-src 'self' data: https://fonts.gstatic.com",
+        "img-src 'self' data: blob: https://maps.googleapis.com https://maps.gstatic.com https://*.googleusercontent.com https://*.ggpht.com",
+        "connect-src 'self' https://maps.googleapis.com",
+        "worker-src 'self' blob:",
+        "manifest-src 'self'",
+        "object-src 'none'",
+        "base-uri 'self'",
+        "form-action 'self'",
+        "frame-ancestors 'self'"
+      ].join("; ")
+    );
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "SAMEORIGIN");
+    res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+    res.setHeader(
+      "Permissions-Policy",
+      "camera=(), microphone=(), geolocation=(self), payment=(self)"
+    );
+    if (isHttps) {
+      res.setHeader(
+        "Strict-Transport-Security",
+        "max-age=31536000; includeSubDomains"
+      );
+    }
+    next();
+  };
+}
+function webhookSecret() {
+  const value = process.env.PAYMENT_WEBHOOK_SECRET?.trim();
+  if (value && value.length >= 16) return value;
+  return "dev-payment-webhook-secret-do-not-use-in-prod";
+}
+function requireWebhookSecretInProduction() {
+  const value = process.env.PAYMENT_WEBHOOK_SECRET?.trim();
+  if (process.env.NODE_ENV === "production" && (!value || value.length < 16)) {
+    throw new Error(
+      "PAYMENT_WEBHOOK_SECRET doit \xEAtre d\xE9finie (\u2265 16 caract\xE8res) en production."
+    );
+  }
+}
+function verifyPaymentSignature(req) {
+  const header = req.headers["x-ddm-signature"];
+  if (typeof header !== "string") return false;
+  const match = /^sha256=([0-9a-f]{64})$/i.exec(header.trim());
+  if (!match) return false;
+  const raw = req.rawBody;
+  if (!raw || raw.length === 0) return false;
+  const expected = crypto2.createHmac("sha256", webhookSecret()).update(raw).digest("hex");
+  return safeEqual(match[1].toLowerCase(), expected);
+}
+
+// server/routes/claims.ts
 var CLAIM_PACKS = {
   trial: { label: "Essai", monthlyXaf: 0, durationDays: 30, features: ["Vitrine couleur 1 mois", "Fiche horaires"] },
   standard: { label: "Standard", monthlyXaf: 5e3, durationDays: 30, features: ["Vitrine couleur", "Fiche compl\xE8te", "Promotions"] },
@@ -1181,6 +1271,60 @@ function createClaimsRouter() {
     (_req, res) => {
       res.json({ packs: CLAIM_PACKS });
     }
+  );
+  r.post(
+    "/webhooks/payments",
+    wrap(async (req, res) => {
+      rateLimit(req, "webhook-payments", { windowSec: 60, max: 60 });
+      if (!verifyPaymentSignature(req)) {
+        throw new ApiError(
+          401,
+          "invalid_signature",
+          "Signature de webhook invalide ou absente."
+        );
+      }
+      const parsed = z3.object({
+        ref: z3.string().regex(/^MOMO-[A-Z0-9]{4,12}$/),
+        status: z3.enum(["success", "failed"])
+      }).safeParse(req.body);
+      if (!parsed.success) throw badRequest("Corps de webhook invalide.");
+      const { ref, status } = parsed.data;
+      const db2 = getDb();
+      const claim = db2.prepare("SELECT * FROM claims WHERE payment_ref = ?").get(ref);
+      if (!claim || claim.status !== "pending_payment") {
+        if (claim) {
+          res.json({ ok: true, idempotent: true, claim_status: claim.status });
+          return;
+        }
+        throw new ApiError(404, "not_found", `R\xE9f\xE9rence ${ref} inconnue.`);
+      }
+      const now = (/* @__PURE__ */ new Date()).toISOString();
+      if (status === "failed") {
+        db2.prepare(`UPDATE claims SET status = 'cancelled', updated_at = ? WHERE id = ?`).run(
+          now,
+          claim.id
+        );
+        audit("claim.webhook_failed", claim.user_id, { osm_id: claim.osm_id, ref });
+        res.json({ ok: true, cancelled: true });
+        return;
+      }
+      db2.prepare(`UPDATE claims SET status = 'active', updated_at = ? WHERE id = ?`).run(
+        now,
+        claim.id
+      );
+      const wasCitizen = db2.prepare("SELECT role FROM users WHERE id = ?").get(claim.user_id)?.role === "citizen";
+      if (wasCitizen) {
+        db2.prepare(`UPDATE users SET role = 'merchant' WHERE id = ?`).run(claim.user_id);
+      }
+      awardXp(claim.user_id, CLAIM_XP, "claim.active");
+      audit("claim.webhook_confirmed", claim.user_id, {
+        osm_id: claim.osm_id,
+        amount: claim.monthly_xaf,
+        ref,
+        promoted_merchant: wasCitizen
+      });
+      res.json({ ok: true, claim_status: "active", promoted_to_merchant: wasCitizen });
+    })
   );
   r.use((req, _res, next) => {
     if (!req.user) return next(unauthorized());
@@ -1243,6 +1387,13 @@ function createClaimsRouter() {
   r.post(
     "/:id/confirm-payment",
     wrap(async (req, res) => {
+      if (process.env.PAYMENT_SANDBOX === "false") {
+        throw new ApiError(
+          403,
+          "sandbox_disabled",
+          "Confirmation directe d\xE9sactiv\xE9e : le paiement est confirm\xE9 par le webhook de l\u2019agr\xE9gateur."
+        );
+      }
       const db2 = getDb();
       const claim = db2.prepare("SELECT * FROM claims WHERE id = ? AND user_id = ?").get(Number(req.params.id), req.user.id);
       if (!claim) throw new ApiError(404, "not_found", "Revendication introuvable.");
@@ -1297,11 +1448,27 @@ var CreateReviewSchema = z4.object({
   rating_detail: z4.record(z4.string(), z4.number().int().min(1).max(5)).optional().default({}),
   comment: z4.string().trim().max(600).optional().default("")
 });
+function reviewWeight(reputation) {
+  return 1 + Math.min(reputation ?? 0, 20) / 10;
+}
 function summarize(rows) {
   if (rows.length === 0) {
-    return { count: 0, average: null, aspects: {}, distribution: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 } };
+    return {
+      count: 0,
+      average: null,
+      weighted_average: null,
+      aspects: {},
+      distribution: { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 }
+    };
   }
   const sum = rows.reduce((acc, r) => acc + r.rating_overall, 0);
+  let weightedSum = 0;
+  let weightTotal = 0;
+  for (const r of rows) {
+    const w = reviewWeight(r.reputation);
+    weightedSum += r.rating_overall * w;
+    weightTotal += w;
+  }
   const distribution = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
   for (const r of rows) distribution[r.rating_overall] += 1;
   const aspects = {};
@@ -1321,6 +1488,7 @@ function summarize(rows) {
   return {
     count: rows.length,
     average: Math.round(sum / rows.length * 10) / 10,
+    weighted_average: Math.round(weightedSum / weightTotal * 10) / 10,
     aspects,
     distribution
   };
@@ -1335,7 +1503,7 @@ function createPlacesRouter() {
       const db2 = getDb();
       const rows = db2.prepare(
         `SELECT r.id, r.osm_id, r.user_id, r.rating_overall, r.rating_detail, r.comment, r.created_at,
-                  u.display_name, u.level
+                  u.display_name, u.level, u.reputation
            FROM reviews r LEFT JOIN users u ON u.id = r.user_id AND u.deleted_at IS NULL
            WHERE r.osm_id = ? ORDER BY r.created_at DESC`
       ).all(osmId);
@@ -1397,6 +1565,9 @@ function createPlacesRouter() {
         (/* @__PURE__ */ new Date()).toISOString()
       );
       awardXp(req.user.id, REVIEW_XP, "review.published");
+      db2.prepare("UPDATE users SET reputation = reputation + 1 WHERE id = ?").run(
+        req.user.id
+      );
       audit("review.published", req.user.id, { osm_id: osmId });
       res.status(201).json({ ok: true, updated: false, xp_gained: REVIEW_XP });
     })
@@ -1481,7 +1652,7 @@ function createMerchantRouter() {
 function createApiV1Router() {
   const router = Router7();
   router.use(attachUser);
-  const isSecure = process.env.APP_URL?.startsWith("https://") ?? process.env.FORCE_SECURE_COOKIE === "1";
+  const isSecure = process.env.APP_URL?.startsWith("https://") === true || process.env.FORCE_SECURE_COOKIE === "1";
   router.get("/health", (_req, res) => {
     const db2 = getDb();
     migrate(db2);
@@ -1647,7 +1818,17 @@ async function startServer() {
   const pruneTimer = setInterval(() => pruneExpired(getDb()), 36e5);
   pruneTimer.unref?.();
   const app = express();
-  app.use(express.json({ limit: "1mb" }));
+  app.set("trust proxy", process.env.TRUST_PROXY ?? false);
+  app.use(securityHeaders());
+  app.use(
+    express.json({
+      limit: "1mb",
+      verify: (req, _res, buf) => {
+        req.rawBody = buf;
+      }
+    })
+  );
+  requireWebhookSecretInProduction();
   app.use("/api/v1", createApiV1Router());
   app.get("/api/health", (_req, res) => {
     res.json({

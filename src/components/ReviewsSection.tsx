@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Loader2, Star, UserRound } from 'lucide-react';
+import { ChevronDown, Loader2, Star, ThumbsUp, UserRound } from 'lucide-react';
 import {
   fetchPlaceReviews,
   postPlaceReview,
@@ -8,9 +8,10 @@ import {
 } from '../services/claimsService';
 
 /**
- * Section avis d'un lieu — Évolution 6.
- * Note globale + 4 aspects (accueil, qualité, prix, rapidité), un avis par
- * utilisateur, +10 XP à la publication. Utilisée dans PlaceDrawer.
+ * Section avis d'un lieu — Évolution 6 + amélioration 2.
+ * Note globale + 4 aspects collectés (accueil, qualité, prix, rapidité),
+ * un avis par utilisateur, +10 XP à la publication. La moyenne affichée
+ * est pondérée par la réputation des auteurs côté serveur.
  */
 
 interface ReviewsSectionProps {
@@ -20,14 +21,49 @@ interface ReviewsSectionProps {
   onPosted: (xpGained: number) => void;
 }
 
-const ASPECT_LABELS: Record<string, string> = {
-  accueil: 'Accueil',
-  qualite: 'Qualité',
-  prix: 'Prix',
-  rapidite: 'Rapidité',
-};
+const ASPECTS: Array<{ key: string; label: string }> = [
+  { key: 'accueil', label: 'Accueil' },
+  { key: 'qualite', label: 'Qualité' },
+  { key: 'prix', label: 'Prix' },
+  { key: 'rapidite', label: 'Rapidité' },
+];
 
-function Stars({ value, small = false }: { value: number; small?: boolean }) {
+const ASPECT_LABELS: Record<string, string> = Object.fromEntries(
+  ASPECTS.map((a) => [a.key, a.label])
+);
+
+function Stars({
+  value,
+  small = false,
+  onSelect,
+}: {
+  value: number;
+  small?: boolean;
+  onSelect?: (v: number) => void;
+}) {
+  if (onSelect) {
+    return (
+      <span className="inline-flex items-center gap-0.5" role="radiogroup">
+        {[1, 2, 3, 4, 5].map((i) => (
+          <button
+            key={i}
+            type="button"
+            role="radio"
+            aria-checked={value === i}
+            aria-label={`${i} étoile${i > 1 ? 's' : ''}`}
+            onClick={() => onSelect(value === i ? 0 : i)}
+            className="cursor-pointer"
+          >
+            <Star
+              className={`${small ? 'h-3.5 w-3.5' : 'h-4 w-4'} transition-colors ${
+                i <= value ? 'fill-amber-400 text-amber-400' : 'text-slate-300 hover:text-amber-300'
+              }`}
+            />
+          </button>
+        ))}
+      </span>
+    );
+  }
   return (
     <span className="inline-flex items-center gap-0.5" aria-label={`${value} sur 5`}>
       {[1, 2, 3, 4, 5].map((i) => (
@@ -52,6 +88,9 @@ export function ReviewsSection({ osmId, loggedIn, onRequireLogin, onPosted }: Re
   const [comment, setComment] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Amélioration 2 — collecte des notes par aspect (0 = non noté).
+  const [aspectsOpen, setAspectsOpen] = useState(false);
+  const [aspectRatings, setAspectRatings] = useState<Record<string, number>>({});
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -73,7 +112,15 @@ export function ReviewsSection({ osmId, loggedIn, onRequireLogin, onPosted }: Re
     }
     setBusy(true);
     setError(null);
-    const res = await postPlaceReview(osmId, { rating_overall: rating, comment: comment.trim() });
+    // Seuls les aspects réellement notés partent vers le serveur.
+    const rating_detail = Object.fromEntries(
+      Object.entries(aspectRatings).filter(([, v]) => v >= 1)
+    );
+    const res = await postPlaceReview(osmId, {
+      rating_overall: rating,
+      rating_detail,
+      comment: comment.trim(),
+    });
     setBusy(false);
     if (!res.ok) {
       setError(res.error ?? 'Publication impossible.');
@@ -83,6 +130,7 @@ export function ReviewsSection({ osmId, loggedIn, onRequireLogin, onPosted }: Re
     setFormOpen(false);
     setRating(0);
     setComment('');
+    setAspectRatings({});
     load();
   };
 
@@ -108,7 +156,34 @@ export function ReviewsSection({ osmId, loggedIn, onRequireLogin, onPosted }: Re
             <span className="text-xs font-semibold text-slate-700">
               {summary.average?.toFixed(1) ?? '—'}
             </span>
+            {summary.weighted_average != null &&
+              summary.weighted_average !== summary.average && (
+                <span
+                  className="text-[11px] text-slate-400"
+                  title="Moyenne pondérée par la réputation des auteurs"
+                >
+                  ({summary.weighted_average.toFixed(1)} pondérée)
+                </span>
+              )}
           </div>
+          {/* Amélioration 2 — points forts : aspects ≥ 4/5 */}
+          {Object.values(summary.aspects).some((s) => s.average >= 4) && (
+            <div className="mt-2 flex flex-wrap items-center gap-1.5">
+              <span className="flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                <ThumbsUp className="h-3 w-3" /> Points forts
+              </span>
+              {Object.entries(summary.aspects)
+                .filter(([, s]) => s.average >= 4)
+                .map(([aspect, s]) => (
+                  <span
+                    key={aspect}
+                    className="rounded-lg bg-emerald-50 px-2 py-1 text-[11px] font-medium text-emerald-700"
+                  >
+                    {ASPECT_LABELS[aspect] ?? aspect} {s.average}/5
+                  </span>
+                ))}
+            </div>
+          )}
           {Object.keys(summary.aspects).length > 0 && (
             <div className="mt-2.5 flex flex-wrap gap-1.5">
               {Object.entries(summary.aspects).map(([aspect, s]) => (
@@ -174,6 +249,45 @@ export function ReviewsSection({ osmId, loggedIn, onRequireLogin, onPosted }: Re
                 </button>
               ))}
             </div>
+
+            {/* Amélioration 2 — notation par aspect, repliable et facultative */}
+            <button
+              type="button"
+              onClick={() => setAspectsOpen((v) => !v)}
+              aria-expanded={aspectsOpen}
+              className="mt-2.5 flex w-full items-center justify-between rounded-lg bg-slate-50 px-2.5 py-1.5 text-[11px] font-medium text-slate-600 hover:bg-slate-100 transition-colors cursor-pointer"
+            >
+              <span>
+                Noter par aspect (facultatif)
+                {Object.values(aspectRatings).some((v) => v > 0) && (
+                  <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-amber-800">
+                    {Object.values(aspectRatings).filter((v) => v > 0).length}/4
+                  </span>
+                )}
+              </span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 transition-transform ${aspectsOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+            {aspectsOpen && (
+              <div className="mt-1.5 space-y-1 rounded-xl border border-slate-100 px-2.5 py-2">
+                {ASPECTS.map((a) => (
+                  <div key={a.key} className="flex items-center justify-between gap-2">
+                    <span className="text-xs text-slate-600">{a.label}</span>
+                    <Stars
+                      value={aspectRatings[a.key] ?? 0}
+                      onSelect={(v) =>
+                        setAspectRatings((prev) => ({ ...prev, [a.key]: v }))
+                      }
+                    />
+                  </div>
+                ))}
+                <p className="text-[10px] text-slate-400">
+                  Les aspects non notés restent ignorés — vous ne notez que ce que
+                  vous avez réellement expérimenté.
+                </p>
+              </div>
+            )}
             <textarea
               value={comment}
               onChange={(e) => setComment(e.target.value)}

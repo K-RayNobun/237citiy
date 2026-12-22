@@ -89,6 +89,8 @@ export interface PlaceReview {
 export interface ReviewsSummary {
   count: number;
   average: number | null;
+  /** Amélioration 2 — moyenne pondérée par la réputation des auteurs. */
+  weighted_average: number | null;
   aspects: Record<string, { average: number; count: number }>;
   distribution: Record<string, number>;
 }
@@ -100,7 +102,7 @@ export async function fetchPlaceReviews(osmId: string): Promise<{
   const { data } = await jsonFetch<{ reviews: PlaceReview[]; summary: ReviewsSummary }>(
     `/api/v1/places/${osmId}/reviews`
   );
-  return { reviews: data?.reviews ?? [], summary: data?.summary ?? { count: 0, average: null, aspects: {}, distribution: {} } };
+  return { reviews: data?.reviews ?? [], summary: data?.summary ?? { count: 0, average: null, weighted_average: null, aspects: {}, distribution: {} } };
 }
 
 export async function postPlaceReview(
