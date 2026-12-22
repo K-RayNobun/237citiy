@@ -1,9 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown,
+  LogOut,
   Search,
   Sparkles,
   Store,
+  UserRound,
   X,
 } from 'lucide-react';
 import type {
@@ -13,6 +15,7 @@ import type {
   VenueCategory,
 } from '../types/diorama';
 import { CATEGORY_META } from '../utils/filters';
+import type { PublicUser } from '../services/authService';
 
 interface TopBarProps {
   districts: DistrictMeta[];
@@ -26,6 +29,10 @@ interface TopBarProps {
   onClearSemantic: () => void;
   matchedCount: number;
   onOpenMerchantModal: () => void;
+  user: PublicUser | null;
+  onOpenAuth: () => void;
+  onLogout: () => void;
+  onExportData: () => void;
 }
 
 export function TopBar({
@@ -40,8 +47,25 @@ export function TopBar({
   onClearSemantic,
   matchedCount,
   onOpenMerchantModal,
+  user,
+  onOpenAuth,
+  onLogout,
+  onExportData,
 }: TopBarProps) {
   const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const profileRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!profileOpen) return;
+    const onClick = (e: MouseEvent) => {
+      if (profileRef.current && !profileRef.current.contains(e.target as Node)) {
+        setProfileOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onClick);
+    return () => window.removeEventListener('mousedown', onClick);
+  }, [profileOpen]);
 
   const update = (patch: Partial<FilterState>) => {
     onChangeFilters({ ...filters, ...patch });
@@ -200,6 +224,75 @@ export function TopBar({
               WhatsApp
             </button>
           </div>
+
+          {/* Compte citoyen — Évolution 4 */}
+          {user ? (
+            <div className="relative flex items-center" ref={profileRef}>
+              <button
+                type="button"
+                onClick={() => setProfileOpen((v) => !v)}
+                aria-expanded={profileOpen}
+                aria-label="Mon profil citoyen"
+                className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+              >
+                <span className="flex h-5 w-5 items-center justify-center rounded-md bg-[#3E6B8C] font-display text-[10px] font-bold text-white">
+                  {(user.display_name ?? user.phone_masked).replace(/[^A-Za-z0-9•]/g, '').slice(0, 1).toUpperCase()}
+                </span>
+                <span className="hidden sm:inline">Niv. {user.level}</span>
+                <ChevronDown className="h-3 w-3 text-slate-400" />
+              </button>
+              {profileOpen && (
+                <div className="absolute right-0 top-full mt-2 w-60 rounded-xl border border-slate-200 bg-white p-2 shadow-xl z-40">
+                  <div className="px-2.5 py-2 border-b border-slate-100 mb-1">
+                    <p className="text-xs font-semibold text-slate-900 truncate">
+                      {user.display_name ?? 'Citoyen de Douala'}
+                    </p>
+                    <p className="text-[11px] text-slate-500">{user.phone_masked}</p>
+                    <p className="mt-1 text-[11px] text-slate-500">
+                      {user.xp} XP · niveau {user.level}
+                      {user.badges.length > 0 && (
+                        <span className="ml-1 rounded-md bg-[#E6F0F6] px-1.5 py-0.5 text-[10px] font-medium text-[#3E6B8C]">
+                          {user.badges.length} badge{user.badges.length > 1 ? 's' : ''}
+                        </span>
+                      )}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileOpen(false);
+                      onExportData();
+                    }}
+                    className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  >
+                    <UserRound className="h-3.5 w-3.5 text-slate-400" />
+                    Exporter mes données
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setProfileOpen(false);
+                      onLogout();
+                    }}
+                    className="w-full flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-red-600 hover:bg-red-50 cursor-pointer"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    Se déconnecter
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={onOpenAuth}
+              className="flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-800 hover:bg-slate-50 focus-visible:ring-2 focus-visible:ring-slate-900 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <UserRound className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Se connecter</span>
+              <span className="sm:hidden">Compte</span>
+            </button>
+          )}
 
           <button
             type="button"

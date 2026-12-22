@@ -8,6 +8,9 @@ import { PlaceDrawer } from './components/PlaceDrawer';
 import { MerchantModal } from './components/MerchantModal';
 import { VibeModal } from './components/VibeModal';
 import { PipelineModal } from './components/PipelineModal';
+import { AuthModal } from './components/AuthModal';
+import { useSession } from './hooks/useSession';
+import { downloadMyData } from './services/authService';
 import type {
   BuildingRecord,
   DistrictId,
@@ -100,6 +103,8 @@ export default function App() {
   const [routeOrigin, setRouteOrigin] = useState<{ lat: number; lng: number } | null>(null);
 
   const [merchantOpen, setMerchantOpen] = useState(false);
+  const [authOpen, setAuthOpen] = useState(false);
+  const session = useSession();
   const [claimContext, setClaimContext] = useState<{
     building: BuildingRecord | null;
     shop: ShopListing | null;
@@ -379,6 +384,20 @@ export default function App() {
         onClearSemantic={() => setSemanticIds(null)}
         matchedCount={matchedBuildingIds.size}
         onOpenMerchantModal={handleOpenMerchantModal}
+        user={session.user}
+        onOpenAuth={() => setAuthOpen(true)}
+        onLogout={async () => {
+          await session.logout();
+          showToast('Vous êtes déconnecté. À bientôt dans les rues de Douala.');
+        }}
+        onExportData={async () => {
+          try {
+            await downloadMyData();
+            showToast('Export de vos données téléchargé.');
+          } catch {
+            showToast('Export indisponible.');
+          }
+        }}
       />
 
       {/* Unified Building Drawer (Desktop right panel / Mobile bottom sheet) */}
@@ -450,6 +469,13 @@ export default function App() {
         initialBuilding={claimContext.building}
         initialShop={claimContext.shop}
         onClose={() => setMerchantOpen(false)}
+      />
+
+      {/* Authentification citoyen — Évolution 4 */}
+      <AuthModal
+        open={authOpen}
+        session={session}
+        onClose={() => setAuthOpen(false)}
       />
 
       {/* District Vibe & Google Search Grounding Modal */}
