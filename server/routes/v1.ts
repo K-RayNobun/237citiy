@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { getDb, migrate } from '../db';
 import { apiErrorHandler } from '../http';
+import { attachUser } from '../sessions';
+import { createAuthOtpRouter } from './auth';
 
 /**
  * Routeur API versionnée — Évolution 14.
@@ -10,6 +12,14 @@ import { apiErrorHandler } from '../http';
 
 export function createApiV1Router(): Router {
   const router = Router();
+
+  // Cookie de session résolu sur chaque requête v1 (req.user si valide).
+  router.use(attachUser);
+
+  // Cookie Secure uniquement si l'app est servie en HTTPS.
+  const isSecure =
+    process.env.APP_URL?.startsWith('https://') ??
+    process.env.FORCE_SECURE_COOKIE === '1';
 
   router.get('/health', (_req, res) => {
     const db = getDb();
@@ -26,6 +36,9 @@ export function createApiV1Router(): Router {
       time: new Date().toISOString(),
     });
   });
+
+  // Évolution 4 — authentification OTP + sessions.
+  router.use('/auth', createAuthOtpRouter(Boolean(isSecure)));
 
   // Gestion d'erreurs centralisée pour tout /api/v1.
   router.use(apiErrorHandler);

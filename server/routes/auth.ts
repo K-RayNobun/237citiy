@@ -3,9 +3,17 @@ import { z } from 'zod';
 import { getDb } from '../db';
 import { ApiError, badRequest, wrap } from '../http';
 import { rateLimit } from '../rateLimit';
-import { audit, maskPhone } from '../audit';
 import { hashOtp, newOtpCode, safeEqual } from '../crypto';
 import { getSmsSender, otpDevEchoAllowed } from '../sms';
+import { audit, maskPhone } from '../audit';
+import {
+  clearedSessionCookie,
+  createSession,
+  readSessionToken,
+  revokeSession,
+  sessionCookie,
+} from '../sessions';
+import { publicUser, upsertUserByPhone } from '../users';
 
 /**
  * Évolution 4 — OTP par téléphone.
@@ -57,7 +65,7 @@ function latestOtp(phone: string): OtpRow | undefined {
     .get(phone) as OtpRow | undefined;
 }
 
-export function createAuthOtpRouter(): Router {
+export function createAuthOtpRouter(isSecure: boolean): Router {
   const r = Router();
 
   r.post(
@@ -152,8 +160,26 @@ export function createAuthOtpRouter(): Router {
       getDb()
         .prepare('UPDATE otp_codes SET consumed_at = ? WHERE id = ?')
         .run(new Date().toISOString(), row.id);
-      res.json({ ok: true, phone });
-      // L'émission de session est greffée par sessions.ts (commit suivant).
+
+      // Upsert utilisateur + émission de session (Évolution 4).
+      const { user, isNew } = upsertUserByPhone(phone);
+      const { token } = createSession(user.id);
+      audit('auth.login', user.id, { phone: maskPhone(phone), new: isNew });
+      res.setHeader('Set-Cookie', sessionCookie(token, isSecure));
+      res.json({ user: publicUser(user), new_account: isNew });
+    })
+  );
+
+  r.post(
+    '/logout',
+    wrap(async (req, res) => {
+      const token = readSessionToken(req);
+      if (token) {
+        revokeSession(token);
+        audit('auth.logout', null, {});
+      }
+      res.setHeader('Set-Cookie', clearedSessionCookie());
+      res.json({ ok: true });
     })
   );
 
