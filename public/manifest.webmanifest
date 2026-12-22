@@ -1,0 +1,48 @@
+{
+  "name": "Douala Diorama Maps",
+  "short_name": "Douala Diorama",
+  "description": "Maquette 3D interactive des quartiers d'Akwa, Bonanjo et Bonapriso à Douala — commerces, lieux recensés et vitrines revendiquées.",
+  "lang": "fr",
+  "dir": "ltr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#E6F0F6",
+  "theme_color": "#3E6B8C",
+  "categories": ["travel", "maps", "shopping"],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Quartier Akwa",
+      "short_name": "Akwa",
+      "description": "Ouvrir la maquette 3D sur le quartier Akwa",
+      "url": "/?district=akwa"
+    },
+    {
+      "name": "Quartier Bonanjo",
+      "short_name": "Bonanjo",
+      "description": "Ouvrir la maquette 3D sur le quartier Bonanjo",
+      "url": "/?district=bonanjo"
+    }
+  ]
+}
