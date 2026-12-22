@@ -4,6 +4,7 @@ import { apiErrorHandler } from '../http';
 import { attachUser } from '../sessions';
 import { createAuthOtpRouter } from './auth';
 import { createMeRouter } from './me';
+import { createFavoritesRouter } from './favorites';
 
 /**
  * Routeur API versionnée — Évolution 14.
@@ -43,6 +44,7 @@ export function createApiV1Router(): Router {
 
   // Évolution 4 — profil, export, suppression.
   router.use('/me', createMeRouter());
+  router.use('/me/favorites', createFavoritesRouter());
 
   // Gestion d'erreurs centralisée pour tout /api/v1.
   router.use(apiErrorHandler);
