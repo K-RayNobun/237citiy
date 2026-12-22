@@ -1,7 +1,9 @@
 import dataset from '../data/doualaData.json';
 import defaultIrJson from '../data/doualaIrV2.json';
+import overlayJson from '../data/doualaOverlay.json';
 import type { BuildingRecord, DistrictId, DistrictMeta, DoualaDataset } from '../types/diorama';
 import type { MapIrV2 } from '../types/irV2';
+import type { FeaturedOverlay } from '../types/overlay';
 
 const typedDataset = dataset as unknown as DoualaDataset;
 const typedDefaultIr = defaultIrJson as unknown as MapIrV2;
@@ -97,6 +99,15 @@ export function getBuildingsForDistrict(id: DistrictId): BuildingRecord[] {
 
 export function getAllBuildings(): BuildingRecord[] {
   return typedDataset.buildings;
+}
+
+/**
+ * Couche 2 (overlay) : sélection ≤5% de bâtiments spécifiques entièrement
+ * enregistrés, validés hors couloirs routiers. La couche de base (IR v2)
+ * reste 100% neutre.
+ */
+export function getFeaturedOverlay(): FeaturedOverlay {
+  return overlayJson as unknown as FeaturedOverlay;
 }
 
 /**

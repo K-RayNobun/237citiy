@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   Building2,
   ChevronDown,
@@ -9,17 +9,23 @@ import {
   Map as MapIcon,
   Orbit,
   RotateCcw,
+  Star,
 } from 'lucide-react';
-import type { BuildingRecord } from '../types/diorama';
+import type { BuildingRecord, VenueCategory } from '../types/diorama';
+import type { OverlayEntry } from '../types/overlay';
 import type { CameraPreset, NavMode } from './DioramaCanvas';
 import type { MapsMode } from '../services/mapsProvider';
-import { getBuildingAccentColor } from '../utils/filters';
+import { CATEGORY_META, getBuildingAccentColor } from '../utils/filters';
 
 interface BottomDockProps {
   buildings: BuildingRecord[];
   matchedIds: Set<string>;
   selectedBuildingId: string | null;
   onSelectBuilding: (b: BuildingRecord) => void;
+  /** Couche 2 : lieux recensés (≤5% des bâtiments) */
+  places: OverlayEntry[];
+  activeCategory: VenueCategory | 'all';
+  onSelectPlace: (entry: OverlayEntry) => void;
   cameraPreset: CameraPreset;
   onChangeCameraPreset: (p: CameraPreset) => void;
   navMode: NavMode;
@@ -31,11 +37,16 @@ interface BottomDockProps {
   onOpenPipelineModal: () => void;
 }
 
+type DirectoryTab = 'commerces' | 'recenses';
+
 export function BottomDock({
   buildings,
   matchedIds,
   selectedBuildingId,
   onSelectBuilding,
+  places,
+  activeCategory,
+  onSelectPlace,
   cameraPreset,
   onChangeCameraPreset,
   navMode,
@@ -48,66 +59,175 @@ export function BottomDock({
 }: BottomDockProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [directoryOpen, setDirectoryOpen] = useState(false);
+  const [directoryTab, setDirectoryTab] = useState<DirectoryTab>('recenses');
+  const [placeSort, setPlaceSort] = useState<'name' | 'category'>('category');
 
   const activeBuildings = buildings.filter((b) => b.kind !== 'gray' && matchedIds.has(b.id));
 
+  // Lieux recensés triés/filtrés : détection restaurants, lieux publics,
+  // entreprises… parmi les bâtiments enregistrés de l'overlay.
+  const sortedPlaces = useMemo(() => {
+    const filtered =
+      activeCategory === 'all' ? places : places.filter((p) => p.category === activeCategory);
+    const named = (p: OverlayEntry) => p.registered?.name ?? p.label ?? 'Lieu recensé';
+    return [...filtered].sort((a, b) =>
+      placeSort === 'name'
+        ? named(a).localeCompare(named(b), 'fr')
+        : CATEGORY_META[a.category].label.localeCompare(CATEGORY_META[b.category].label, 'fr') ||
+          named(a).localeCompare(named(b), 'fr')
+    );
+  }, [places, activeCategory, placeSort]);
+
   return (
     <div className="pointer-events-none fixed bottom-4 left-1/2 z-30 flex -translate-x-1/2 flex-col items-center gap-2 max-w-[calc(100vw-16px)]">
-      {/* Quick directory popover for direct keyboard/touch access to buildings */}
+      {/* Quick directory popover: lieux recensés (overlay) + commerces vitrines */}
       {directoryOpen && !collapsed && (
-        <div className="pointer-events-auto w-[min(360px,90vw)] max-h-64 overflow-y-auto diorama-scroll rounded-2xl bg-[rgba(255,255,255,0.97)] p-2 shadow-xl border border-slate-200/80">
-          <div className="flex items-center justify-between px-2.5 py-1.5 text-xs font-medium text-slate-500">
-            <span>Adresses actives ({activeBuildings.length})</span>
+        <div className="pointer-events-auto w-[min(400px,92vw)] max-h-72 overflow-hidden rounded-2xl bg-[rgba(255,255,255,0.97)] p-2 shadow-xl border border-slate-200/80 flex flex-col">
+          {/* Onglets */}
+          <div className="flex items-center justify-between gap-2 px-1 pb-2">
+            <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1 flex-1">
+              {(
+                [
+                  ['recenses', `Lieux recensés (${sortedPlaces.length})`],
+                  ['commerces', `Commerces vitrines (${activeBuildings.length})`],
+                ] as Array<[DirectoryTab, string]>
+              ).map(([tabKey, label]) => (
+                <button
+                  key={tabKey}
+                  type="button"
+                  onClick={() => setDirectoryTab(tabKey)}
+                  className={`rounded-lg px-2 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                    directoryTab === tabKey
+                      ? 'bg-white text-slate-900 shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
             <button
               type="button"
               onClick={() => setDirectoryOpen(false)}
-              className="text-slate-400 hover:text-slate-800"
+              className="text-xs text-slate-400 hover:text-slate-800 shrink-0 cursor-pointer px-1"
             >
               Fermer
             </button>
           </div>
-          {activeBuildings.length === 0 ? (
-            <p className="px-3 py-4 text-center text-xs text-slate-500">
-              Aucun lieu ne correspond aux filtres actuels.
-            </p>
-          ) : (
-            <ul className="space-y-0.5">
-              {activeBuildings.map((b) => {
-                const isSelected = b.id === selectedBuildingId;
-                return (
-                  <li key={b.id}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        onSelectBuilding(b);
-                        setDirectoryOpen(false);
-                      }}
-                      className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-sm transition-colors ${
-                        isSelected
-                          ? 'bg-slate-900 text-white'
-                          : 'text-slate-800 hover:bg-slate-100'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2.5 min-w-0">
-                        <span
-                          className="h-2.5 w-2.5 rounded-sm shrink-0"
-                          style={{ backgroundColor: getBuildingAccentColor(b) }}
-                          aria-hidden="true"
-                        />
-                        <span className="truncate font-medium">{b.name}</span>
-                      </span>
-                      <span
-                        className={`ml-2 text-xs whitespace-nowrap shrink-0 ${
-                          isSelected ? 'text-slate-300' : 'text-slate-500'
-                        }`}
-                      >
-                        {b.kind === 'multi' ? `${b.shops.length} boutiques` : 'Boutique'}
-                      </span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+
+          {directoryTab === 'recenses' && (
+            <>
+              {/* Tri : par catégorie (restaurants, lieux publics, entreprises…) ou nom */}
+              <div className="flex items-center justify-between px-2 pb-1.5">
+                <span className="text-[11px] font-medium text-slate-500">
+                  {activeCategory === 'all'
+                    ? 'Bâtiments spécifiques enregistrés (≤5% de la maquette)'
+                    : `Filtre actif · ${CATEGORY_META[activeCategory].label}`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPlaceSort((s) => (s === 'category' ? 'name' : 'category'))}
+                  className="text-[11px] font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+                >
+                  Trier : {placeSort === 'category' ? 'catégorie' : 'nom A→Z'}
+                </button>
+              </div>
+              <div className="overflow-y-auto diorama-scroll">
+                {sortedPlaces.length === 0 ? (
+                  <p className="px-3 py-4 text-center text-xs text-slate-500">
+                    Aucun lieu recensé dans cette catégorie.
+                  </p>
+                ) : (
+                  <ul className="space-y-0.5 pb-1">
+                    {sortedPlaces.slice(0, 120).map((p) => {
+                      const catMeta = CATEGORY_META[p.category];
+                      const name = p.registered?.name ?? p.label ?? 'Lieu recensé';
+                      return (
+                        <li key={p.osmId}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onSelectPlace(p);
+                              setDirectoryOpen(false);
+                            }}
+                            className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-sm text-slate-800 hover:bg-slate-100 transition-colors cursor-pointer"
+                          >
+                            <span className="flex items-center gap-2.5 min-w-0">
+                              <span
+                                className="flex h-5 w-5 items-center justify-center rounded-md text-white shrink-0"
+                                style={{ backgroundColor: catMeta.color }}
+                                aria-hidden="true"
+                              >
+                                {p.origin === 'poi' && <Star className="h-3 w-3" />}
+                              </span>
+                              <span className="truncate font-medium">{name}</span>
+                            </span>
+                            <span className="ml-2 flex items-center gap-1.5 text-[11px] whitespace-nowrap shrink-0 text-slate-500">
+                              <span
+                                className="rounded-md px-1.5 py-0.5 font-medium"
+                                style={{ backgroundColor: catMeta.softBg, color: catMeta.textHex }}
+                              >
+                                {catMeta.label}
+                              </span>
+                              {p.status === 'spot' && <span aria-hidden="true">·</span>}
+                              {p.status === 'spot' && <span>à réclamer</span>}
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </div>
+            </>
+          )}
+
+          {directoryTab === 'commerces' && (
+            <div className="overflow-y-auto diorama-scroll">
+              {activeBuildings.length === 0 ? (
+                <p className="px-3 py-4 text-center text-xs text-slate-500">
+                  Aucun commerce vitrine ne correspond aux filtres actuels.
+                </p>
+              ) : (
+                <ul className="space-y-0.5 pb-1">
+                  {activeBuildings.map((b) => {
+                    const isSelected = b.id === selectedBuildingId;
+                    return (
+                      <li key={b.id}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelectBuilding(b);
+                            setDirectoryOpen(false);
+                          }}
+                          className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-sm transition-colors ${
+                            isSelected
+                              ? 'bg-slate-900 text-white'
+                              : 'text-slate-800 hover:bg-slate-100'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <span
+                              className="h-2.5 w-2.5 rounded-sm shrink-0"
+                              style={{ backgroundColor: getBuildingAccentColor(b) }}
+                              aria-hidden="true"
+                            />
+                            <span className="truncate font-medium">{b.name}</span>
+                          </span>
+                          <span
+                            className={`ml-2 text-xs whitespace-nowrap shrink-0 ${
+                              isSelected ? 'text-slate-300' : 'text-slate-500'
+                            }`}
+                          >
+                            {b.kind === 'multi' ? `${b.shops.length} boutiques` : 'Boutique'}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -149,8 +269,8 @@ export function BottomDock({
             className="flex items-center gap-1 sm:gap-1.5 rounded-xl bg-slate-100 px-2 sm:px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-200/80 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
           >
             <Building2 className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Lieux ({activeBuildings.length})</span>
-            <span className="sm:hidden">{activeBuildings.length}</span>
+            <span className="hidden sm:inline">Lieux ({sortedPlaces.length} recensés · {activeBuildings.length} vitrines)</span>
+            <span className="sm:hidden">{sortedPlaces.length + activeBuildings.length}</span>
           </button>
 
           <span className="h-4 w-px bg-slate-200 shrink-0" aria-hidden="true" />

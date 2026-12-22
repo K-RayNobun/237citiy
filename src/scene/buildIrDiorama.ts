@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import type { BuildingRecord } from '../types/diorama';
 import type { IrRoadFeature, MapIrV2 } from '../types/irV2';
-import { irToWorldXZ, lonLatToWorldXZ } from '../pipeline/irConverter';
+import type { FeaturedOverlay, OverlayCategory, OverlayEntry } from '../types/overlay';
+import { irToWorldXZ } from '../pipeline/irConverter';
 import { CATEGORY_META, getBuildingAccentColor } from '../utils/filters';
 import {
   createContactShadowTexture,
@@ -13,13 +14,16 @@ import {
 export const WORLD_MAX_SPAN = 132;
 export const UNIFORM_BUILDING_HEIGHT = 1.45;
 
-export type FeaturedCategory = 'cafe' | 'restaurant' | 'mode' | 'tech' | 'beaute' | 'services';
+export type FeaturedCategory = OverlayCategory;
 
-/** Bâtiment « spécifique » réclamable, rendu en couleur et cliquable. */
+/** Bâtiment « spécifique » de la couche overlay, rendu en couleur et cliquable. */
 export interface IrFeaturedRef {
   id: string;
   category: FeaturedCategory;
   label: string | null;
+  /** Nom affiché (fiche enregistrée) */
+  name: string | null;
+  status: 'registered' | 'spot';
   worldPos: THREE.Vector3;
   size: { w: number; d: number };
   worldPoints: Array<[number, number]>;
@@ -50,13 +54,17 @@ export interface BuiltIrDiorama {
   districtLabels: THREE.Sprite[];
   boardW: number;
   boardD: number;
-  /** Bâtiments réclamables (~5% de l'inventaire OSM), fusionnés par catégorie */
+  /** Bâtiments spécifiques de l'overlay (~5% de l'inventaire OSM), fusionnés par catégorie */
   featuredRefs: IrFeaturedRef[];
   /** Meshes fusionnés par catégorie — cibles du raycast (faceIndex → triangle → ref) */
   featuredMeshes: THREE.Mesh[];
   /** Par mesh: index de triangle → index dans featuredRefs */
   featuredTriMaps: Array<Uint32Array>;
-  /** Surbrillance dynamique (survol / sélection) d'un bâtiment réclamable */
+  /** Catégorie de chaque featuredMesh (même ordre que featuredMeshes) */
+  featuredMeshCategories: FeaturedCategory[];
+  /** Horloge d'animation des vagues de l'eau (secondes) */
+  waterTime: { value: number };
+  /** Surbrillance dynamique (survol / sélection) d'un bâtiment de l'overlay */
   setFeaturedHighlight: (hovered: IrFeaturedRef | null, selected: IrFeaturedRef | null) => void;
   dispose: () => void;
 }
@@ -236,13 +244,19 @@ function createBeaconPinTexture(accentHex: string, isBoosted: boolean): THREE.Ca
 }
 
 /**
- * Builds the unified expanded v1.0 3D pastel diorama directly from canonical IR v2 JSON.
- * Guarantees locked real-world street curvature, parks, water, OSM gray footprints,
- * AND exact Mercator placement of every referenced business across Akwa, Bonanjo, and Bonapriso.
+ * Construit le diorama 3D pastel en DEUX COUCHES strictement séparées :
+ *
+ *  COUCHE 1 — BASE NEUTRE : chaque empreinte OSM de l'IR v2 (verrouillée)
+ *  est rendue en bloc gris mat, parfaitement aligné sur le plan réel.
+ *
+ *  COUCHE 2 — OVERLAY : la sélection ≤5% (doualaOverlay.json, validée hors
+ *  couloirs routiers) reçoit sa spécification — données enregistrées,
+ *  couleur de catégorie, hauteur variée, corniche, enseigne — appliquée
+ *  PAR-DESSUS la base, sur l'empreinte réelle exacte du bâtiment.
  */
 export function buildUnifiedIrDiorama(
   ir: MapIrV2,
-  activeBuildings: BuildingRecord[],
+  overlay: FeaturedOverlay,
   maxAnisotropy: number
 ): BuiltIrDiorama {
   const root = new THREE.Group();
@@ -323,7 +337,8 @@ export function buildUnifiedIrDiorama(
   soilStrata.receiveShadow = true;
   root.add(soilStrata);
 
-  // 3) Water layer (exact polygons from IR v2)
+  // 3) Water layer (exact polygons from IR v2) — vagues animées douces
+  const waterTime = { value: 0 };
   const waterMat = trackMat(
     new THREE.MeshStandardMaterial({
       color: pal.water,
@@ -331,6 +346,28 @@ export function buildUnifiedIrDiorama(
       metalness: 0.18,
     })
   );
+  waterMat.onBeforeCompile = (shader) => {
+    shader.uniforms.uTime = waterTime;
+    shader.vertexShader = shader.vertexShader
+      .replace('#include <common>', '#include <common>\nvarying vec3 vWaterWorld;')
+      .replace(
+        '#include <worldpos_vertex>',
+        '#include <worldpos_vertex>\nvWaterWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;'
+      );
+    shader.fragmentShader = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        '#include <common>\nvarying vec3 vWaterWorld;\nuniform float uTime;'
+      )
+      .replace(
+        '#include <opaque_fragment>',
+        `float waveA = sin(vWaterWorld.x * 2.4 + uTime * 1.15) * 0.5 + 0.5;
+         float waveB = sin(vWaterWorld.z * 3.05 - uTime * 0.85 + vWaterWorld.x * 0.6) * 0.5 + 0.5;
+         float ripple = smoothstep(0.72, 1.0, waveA * waveB);
+         outgoingLight = mix(outgoingLight, vec3(0.62, 0.78, 0.86), ripple * 0.22);
+         #include <opaque_fragment>`
+      );
+  };
   for (const wf of ir.layers.water) {
     if (wf.points.length < 3) continue;
     const shape = new THREE.Shape();
@@ -542,52 +579,36 @@ export function buildUnifiedIrDiorama(
     root.add(rMesh);
   }
 
-  // 6) Merged OSM gray context buildings (2,500+ real footprints → 1 draw call!)
-  // Uniform height across the whole city; strictly matte neutral gray blocks, zero signs.
-  const activeWorldPositions = activeBuildings.map((ab) => {
-    const [ax, az] = lonLatToWorldXZ(ab.lng, ab.lat, ir, WORLD_MAX_SPAN);
-    return { x: ax, z: az };
-  });
-
-  // Track nearby OSM building sizes so active colored shops match their real neighbors!
-  const footprintSizesNear: Array<{ x: number; z: number; w: number; d: number }> = [];
+  // 6) COUCHE 1 — BASE NEUTRE : toutes les empreintes OSM (hormis celles
+  // sélectionnées par l'overlay, rendues en couche 2) fusionnées en gris mat
+  // uniforme → 1 draw call, alignement strict sur le plan réel.
+  const overlayByOsm = new Map<string, OverlayEntry>();
+  for (const e of overlay.entries) overlayByOsm.set(e.osmId, e);
+  const footprintById = new Map(ir.layers.buildings.map((fb) => [fb.id, fb]));
 
   const grayGeos: THREE.BufferGeometry[] = [];
   for (const fb of ir.layers.buildings) {
     if (fb.points.length < 3) continue;
-    // Featured claimable buildings are rendered separately in category colors
-    if (fb.featured) continue;
+    // Les bâtiments de l'overlay sont rendus séparément, sur la MÊME empreinte
+    if (overlayByOsm.has(fb.id)) continue;
     const worldPts = fb.points.map((pt) => irToWorldXZ(pt, coord_space, WORLD_MAX_SPAN));
     let cx = 0;
     let cz = 0;
-    let minX = Infinity;
-    let maxX = -Infinity;
-    let minZ = Infinity;
-    let maxZ = -Infinity;
     for (const [wx, wz] of worldPts) {
       cx += wx;
       cz += wz;
-      if (wx < minX) minX = wx;
-      if (wx > maxX) maxX = wx;
-      if (wz < minZ) minZ = wz;
-      if (wz > maxZ) maxZ = wz;
     }
     cx /= worldPts.length;
     cz /= worldPts.length;
     if (Math.abs(cx) > boardW / 2 - 0.6 || Math.abs(cz) > boardD / 2 - 0.6) continue;
-
+    const minX = Math.min(...worldPts.map((p) => p[0]));
+    const maxX = Math.max(...worldPts.map((p) => p[0]));
+    const minZ = Math.min(...worldPts.map((p) => p[1]));
+    const maxZ = Math.max(...worldPts.map((p) => p[1]));
     const fw = maxX - minX;
     const fd = maxZ - minZ;
     // Skip ultra-tiny or paper-thin degenerate slivers
     if (Math.min(fw, fd) < 0.22 || Math.max(fw, fd) < 0.32) continue;
-
-    footprintSizesNear.push({ x: cx, z: cz, w: fw, d: fd });
-
-    // Only exclude gray footprints directly overlapping the matched active building center
-    const overlapsActive = activeWorldPositions.some(
-      (ap) => Math.hypot(ap.x - cx, ap.z - cz) < 0.92
-    );
-    if (overlapsActive) continue;
 
     try {
       const shape = new THREE.Shape();
@@ -631,43 +652,39 @@ export function buildUnifiedIrDiorama(
     }
   }
 
-  // 6b) Featured claimable buildings (~5% of the OSM inventory): merged into one
-  // mesh per category (6 draw calls for ~700 buildings) with a triangle-index pick
-  // map so each colored block stays individually hoverable & clickable.
+  // 6b) COUCHE 2 — OVERLAY (≤5% de l'inventaire, validé hors routes) :
+  // corps coloré par catégorie avec hauteur variée + corniche claire,
+  // fusionné en un mesh par catégorie (8 draw calls pour ~700 bâtiments)
+  // avec carte triangle→réf pour le survol/clic individuel.
+  // Les commerces riches (origin=business) sont rendus séparément en 6d.
   const featuredRefs: IrFeaturedRef[] = [];
   const featuredMeshes: THREE.Mesh[] = [];
   const featuredTriMaps: Array<Uint32Array> = [];
+  const featuredMeshCategories: FeaturedCategory[] = [];
   {
-    const buckets = new Map<FeaturedCategory, Array<{ geo: THREE.BufferGeometry; ref: IrFeaturedRef }>>();
-    for (const fb of ir.layers.buildings) {
-      if (!fb.featured || !fb.category || fb.points.length < 3) continue;
+    const buckets = new Map<
+      FeaturedCategory,
+      Array<{ geo: THREE.BufferGeometry; cornice: THREE.BufferGeometry | null; ref: IrFeaturedRef }>
+    >();
+
+    for (const entry of overlay.entries) {
+      // Les commerces riches reçoivent un traitement individuel détaillé
+      if (entry.origin === 'business') continue;
+      const fb = footprintById.get(entry.osmId);
+      if (!fb || fb.points.length < 3) continue;
       const worldPts = fb.points.map((pt) => irToWorldXZ(pt, coord_space, WORLD_MAX_SPAN));
       let cx = 0;
       let cz = 0;
-      let minX = Infinity;
-      let maxX = -Infinity;
-      let minZ = Infinity;
-      let maxZ = -Infinity;
       for (const [wx, wz] of worldPts) {
         cx += wx;
         cz += wz;
-        if (wx < minX) minX = wx;
-        if (wx > maxX) maxX = wx;
-        if (wz < minZ) minZ = wz;
-        if (wz > maxZ) maxZ = wz;
       }
       cx /= worldPts.length;
       cz /= worldPts.length;
       if (Math.abs(cx) > boardW / 2 - 0.6 || Math.abs(cz) > boardD / 2 - 0.6) continue;
-      const fw = maxX - minX;
-      const fd = maxZ - minZ;
+      const fw = Math.max(...worldPts.map((p) => p[0])) - Math.min(...worldPts.map((p) => p[0]));
+      const fd = Math.max(...worldPts.map((p) => p[1])) - Math.min(...worldPts.map((p) => p[1]));
       if (Math.min(fw, fd) < 0.22 || Math.max(fw, fd) < 0.32) continue;
-
-      // Never duplicate an already referenced pastel shop spot
-      const overlapsActive = activeWorldPositions.some(
-        (ap) => Math.hypot(ap.x - cx, ap.z - cz) < 0.92
-      );
-      if (overlapsActive) continue;
 
       try {
         const shape = new THREE.Shape();
@@ -676,19 +693,44 @@ export function buildUnifiedIrDiorama(
           else shape.lineTo(wx, -wz);
         });
         shape.closePath();
+        // Hauteur spécifique : la base uniforme × boost de design (structure améliorée)
+        const bodyH = UNIFORM_BUILDING_HEIGHT * (entry.design.heightBoost ?? 1);
         const eg = new THREE.ExtrudeGeometry(shape, {
-          depth: UNIFORM_BUILDING_HEIGHT,
+          depth: bodyH,
           bevelEnabled: false,
         });
         eg.rotateX(-Math.PI / 2);
         const nonIndexed = eg.index ? eg.toNonIndexed() : eg;
         if (nonIndexed !== eg) eg.dispose();
 
-        const cat = fb.category as FeaturedCategory;
+        // Corniche claire : empreinte rétrécie vers le centroïde, posée au sommet
+        let cornice: THREE.BufferGeometry | null = null;
+        if (entry.origin === 'poi' || entry.origin === 'named') {
+          const inset = worldPts.map(
+            ([wx, wz]) => [wx + (cx - wx) * 0.14, wz + (cz - wz) * 0.14] as [number, number]
+          );
+          const cShape = new THREE.Shape();
+          inset.forEach(([wx, wz], idx) => {
+            if (idx === 0) cShape.moveTo(wx, -wz);
+            else cShape.lineTo(wx, -wz);
+          });
+          cShape.closePath();
+          const cg = new THREE.ExtrudeGeometry(cShape, {
+            depth: 0.14,
+            bevelEnabled: false,
+          });
+          cg.rotateX(-Math.PI / 2);
+          cg.translate(0, bodyH - 0.02, 0);
+          cornice = cg;
+        }
+
+        const cat = entry.category as FeaturedCategory;
         const ref: IrFeaturedRef = {
-          id: fb.id,
+          id: entry.osmId,
           category: cat,
-          label: fb.label,
+          label: entry.label,
+          name: entry.registered?.name ?? entry.label,
+          status: entry.status,
           worldPos: new THREE.Vector3(cx, 0, cz),
           size: { w: fw, d: fd },
           worldPoints: worldPts,
@@ -701,7 +743,7 @@ export function buildUnifiedIrDiorama(
           bucket = [];
           buckets.set(cat, bucket);
         }
-        bucket.push({ geo: nonIndexed, ref });
+        bucket.push({ geo: nonIndexed, cornice, ref });
       } catch {
         // Skip degenerate rings safely
       }
@@ -730,8 +772,33 @@ export function buildUnifiedIrDiorama(
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       mesh.userData.featuredMeshIndex = meshIdx;
+      mesh.userData.category = cat;
       root.add(mesh);
       featuredMeshes.push(mesh);
+      featuredMeshCategories.push(cat);
+
+      // Corniches claires fusionnées par catégorie (toit en gradin)
+      const cornices = items
+        .map((it) => it.cornice)
+        .filter((c): c is THREE.BufferGeometry => c !== null);
+      if (cornices.length > 0) {
+        const mergedCornice = mergeGeometries(cornices, false);
+        cornices.forEach((g) => g.dispose());
+        if (mergedCornice) {
+          trackGeo(mergedCornice);
+          const corniceMat = trackMat(
+            new THREE.MeshStandardMaterial({
+              color: '#F6F2EA',
+              roughness: 0.7,
+              metalness: 0.02,
+            })
+          );
+          const corniceMesh = new THREE.Mesh(mergedCornice, corniceMat);
+          corniceMesh.castShadow = true;
+          corniceMesh.receiveShadow = true;
+          root.add(corniceMesh);
+        }
+      }
 
       // Triangle ranges → featuredRefs index (mergeGeometries preserves order)
       let triCursor = 0;
@@ -841,8 +908,11 @@ export function buildUnifiedIrDiorama(
       let tex = signTextures.get(target.id);
       if (!tex) {
         tex = createSignboardTexture({
-          title: target.label ?? 'Emplacement à réclamer',
-          subtitle: `${CATEGORY_META[target.category].label} · Disponible`,
+          title: target.name ?? target.label ?? 'Lieu recensé',
+          subtitle:
+            target.status === 'spot'
+              ? `${CATEGORY_META[target.category].label} · Emplacement premium`
+              : `${CATEGORY_META[target.category].label} · Fiche recensée`,
           accentColor: CATEGORY_META[target.category].color,
           isBoosted: false,
           isMulti: false,
@@ -889,31 +959,17 @@ export function buildUnifiedIrDiorama(
     })
   );
 
-  // Place every active referenced building at its EXACT projected WGS84 → Mercator → IR coordinate,
-  // matched to the exact same uniform building size as its real OSM neighbors!
-  for (const b of activeBuildings) {
-    if (b.kind === 'gray') continue;
-    const [wx, wz] = lonLatToWorldXZ(b.lng, b.lat, ir, WORLD_MAX_SPAN);
-
-    // Match width/depth to the nearest real OSM footprint (clamped cleanly to the uniform city range)
-    let matchedW = 1.05;
-    let matchedD = 0.96;
-    let bestDist = 2.4;
-    for (const fp of footprintSizesNear) {
-      const dist = Math.hypot(fp.x - wx, fp.z - wz);
-      if (dist < bestDist) {
-        bestDist = dist;
-        matchedW = Math.max(0.78, Math.min(1.38, fp.w));
-        matchedD = Math.max(0.72, Math.min(1.32, fp.d));
-      }
-    }
-
-    const ref = buildActivePastelBuilding(
-      b,
-      wx,
-      wz,
-      matchedW,
-      matchedD,
+  // 6d) Commerces enregistrés (origin=business) : glow-up complet appliqué
+  // SUR L'EMPREINTE OSM RÉELLE snappée — plus aucune pose manuelle par
+  // lat/lng approximative, donc plus jamais un bâtiment au milieu d'une route.
+  for (const entry of overlay.entries) {
+    if (entry.origin !== 'business' || !entry.business) continue;
+    const fb = footprintById.get(entry.osmId);
+    if (!fb || fb.points.length < 3) continue;
+    const worldPts = fb.points.map((pt) => irToWorldXZ(pt, coord_space, WORLD_MAX_SPAN));
+    const ref = buildRegisteredFootprintBuilding(
+      entry,
+      worldPts,
       plasterBump,
       plinthMat,
       whiteTrimMat,
@@ -1023,6 +1079,8 @@ export function buildUnifiedIrDiorama(
     featuredRefs,
     featuredMeshes,
     featuredTriMaps,
+    featuredMeshCategories,
+    waterTime,
     setFeaturedHighlight,
     dispose: () => {
       for (const d of disposables) d.dispose();
@@ -1030,12 +1088,15 @@ export function buildUnifiedIrDiorama(
   };
 }
 
-function buildActivePastelBuilding(
-  b: BuildingRecord,
-  wx: number,
-  wz: number,
-  w: number,
-  d: number,
+/**
+ * Glow-up complet d'un commerce enregistré, construit SUR l'empreinte OSM
+ * réelle (polygone exact) — socle, corps coloré, corniche blanche, acrotère,
+ * anneau au sol, beacon et enseigne. L'alignement sur le plan est garanti
+ * par construction (même polygone que la couche de base neutre).
+ */
+function buildRegisteredFootprintBuilding(
+  entry: OverlayEntry,
+  worldPts: Array<[number, number]>,
   plasterBump: THREE.CanvasTexture,
   plinthMat: THREE.MeshStandardMaterial,
   whiteTrimMat: THREE.MeshStandardMaterial,
@@ -1046,14 +1107,46 @@ function buildActivePastelBuilding(
   trackMat: <T extends THREE.Material>(m: T) => T,
   trackTex: <T extends THREE.Texture>(t: T) => T
 ): IrBuildingSceneRef {
+  const b = entry.business!;
   const group = new THREE.Group();
-  group.position.set(wx, 0, wz);
+
+  let cx = 0;
+  let cz = 0;
+  for (const [wx, wz] of worldPts) {
+    cx += wx;
+    cz += wz;
+  }
+  cx /= worldPts.length;
+  cz /= worldPts.length;
+  group.position.set(cx, 0, cz);
 
   const isBoosted = b.shops.some((s) => s.isBoosted);
   const accentHex = getBuildingAccentColor(b);
 
-  // EXACT same height as all unreferenced gray OSM buildings!
-  const h = UNIFORM_BUILDING_HEIGHT;
+  // Structure améliorée : plus haut que la base neutre uniforme
+  const h = UNIFORM_BUILDING_HEIGHT * (entry.design.heightBoost ?? 1.3);
+
+  // Boîte englobante de l'empreinte (ombres de contact + hitbox)
+  const xs = worldPts.map((p) => p[0]);
+  const zs = worldPts.map((p) => p[1]);
+  const minX = Math.min(...xs);
+  const maxX = Math.max(...xs);
+  const minZ = Math.min(...zs);
+  const maxZ = Math.max(...zs);
+  const w = Math.max(0.5, maxX - minX);
+  const d = Math.max(0.5, maxZ - minZ);
+
+  const localPts = worldPts.map(([wx, wz]) => [wx - cx, wz - cz] as [number, number]);
+  const makeShape = (scale: number, pts: Array<[number, number]>) => {
+    const shape = new THREE.Shape();
+    const scaled = pts.map(([px, pz]) => [px * scale, pz * scale] as [number, number]);
+    scaled.forEach(([px, pz], idx) => {
+      if (idx === 0) shape.moveTo(px, -pz);
+      else shape.lineTo(px, -pz);
+    });
+    shape.closePath();
+    return shape;
+  };
 
   const contact = new THREE.Mesh(
     trackGeo(new THREE.PlaneGeometry(w + 0.55, d + 0.55)),
@@ -1082,55 +1175,63 @@ function buildActivePastelBuilding(
     })
   );
 
-  // Subtle plinth flush with ground
+  // Socle discret affleurant le sol (empreinte légèrement dilatée)
   const plinthH = 0.1;
   const plinth = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(w + 0.12, plinthH, d + 0.12)),
+    trackGeo(
+      new THREE.ExtrudeGeometry(makeShape(1.07, localPts), {
+        depth: plinthH,
+        bevelEnabled: false,
+      }).rotateX(-Math.PI / 2)
+    ),
     plinthMat
   );
-  plinth.position.y = plinthH / 2;
   group.add(plinth);
 
-  // Main colored body matching uniform city height
+  // Corps coloré : l'empreinte OSM exacte, extrudée
   const bodyH = h - plinthH - 0.14;
-  const body = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(w, bodyH, d)), bodyMat);
-  body.position.y = plinthH + bodyH / 2;
+  const body = new THREE.Mesh(
+    trackGeo(
+      new THREE.ExtrudeGeometry(makeShape(1.0, localPts), {
+        depth: bodyH,
+        bevelEnabled: false,
+      }).rotateX(-Math.PI / 2)
+    ),
+    bodyMat
+  );
+  body.position.y = plinthH;
   body.castShadow = true;
   body.receiveShadow = true;
   group.add(body);
 
-  // Crisp subtle horizontal window band
-  const wy = plinthH + bodyH * 0.56;
-  const bandX = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(w + 0.03, 0.2, Math.max(0.25, d - 0.26))),
-    glassMat
-  );
-  bandX.position.y = wy;
-  group.add(bandX);
-  const bandZ = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(Math.max(0.25, w - 0.26), 0.2, d + 0.03)),
-    glassMat
-  );
-  bandZ.position.y = wy;
-  group.add(bandZ);
-
-  // Bright roof slab & white rim cornice so it pops clearly from top-down & angled views
+  // Corniche blanche au sommet (empreinte dilatée, lisible du ciel)
   const roofTrim = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(w + 0.08, 0.06, d + 0.08)),
+    trackGeo(
+      new THREE.ExtrudeGeometry(makeShape(1.08, localPts), {
+        depth: 0.07,
+        bevelEnabled: false,
+      }).rotateX(-Math.PI / 2)
+    ),
     isBoosted ? brassMat : whiteTrimMat
   );
-  roofTrim.position.y = plinthH + bodyH + 0.03;
+  roofTrim.position.y = plinthH + bodyH;
   group.add(roofTrim);
 
+  // Acrotère coloré (empreinte rétrécie) — toit en gradin
   const roofCap = new THREE.Mesh(
-    trackGeo(new THREE.BoxGeometry(w + 0.02, 0.08, d + 0.02)),
+    trackGeo(
+      new THREE.ExtrudeGeometry(makeShape(0.9, localPts), {
+        depth: 0.12,
+        bevelEnabled: false,
+      }).rotateX(-Math.PI / 2)
+    ),
     accentMat
   );
-  roofCap.position.y = h - 0.04;
+  roofCap.position.y = h - 0.13;
   roofCap.castShadow = true;
   group.add(roofCap);
 
-  // Crisp visible ground halo ring around every identified shop
+  // Halo au sol autour du commerce identifié
   const ringInner = Math.max(w, d) * 0.72;
   const ringOuter = ringInner + (isBoosted ? 0.42 : 0.3);
   const ringGeo = trackGeo(new THREE.RingGeometry(ringInner, ringOuter, 28));
@@ -1148,7 +1249,7 @@ function buildActivePastelBuilding(
   highlightRing.position.y = 0.14;
   group.add(highlightRing);
 
-  // Compact floating colored beacon pin visible even when zoomed out over 2,500+ gray roofs
+  // Beacon flottant compact visible même dézoomé
   const pinTex = trackTex(createBeaconPinTexture(accentHex, isBoosted));
   const markerSprite = new THREE.Sprite(
     trackMat(
@@ -1166,7 +1267,7 @@ function buildActivePastelBuilding(
   markerSprite.renderOrder = 20;
   group.add(markerSprite);
 
-  // Full crisp floating signboard (revealed on hover, selection, close zoom, or boosted mid-zoom)
+  // Enseigne flottante (révélée au survol / sélection / zoom proche)
   const firstShop = b.shops[0];
   const subtitle =
     b.kind === 'multi'
@@ -1209,7 +1310,7 @@ function buildActivePastelBuilding(
   signGroup.visible = false;
   group.add(signGroup);
 
-  // Generous invisible hitbox so tapping normal-sized shops feels effortless
+  // Hitbox invisible généreuse
   const hitMesh = new THREE.Mesh(
     trackGeo(new THREE.BoxGeometry(Math.max(2.6, w + 1.5), h + 3.2, Math.max(2.6, d + 1.5))),
     trackMat(new THREE.MeshBasicMaterial({ visible: false }))
@@ -1229,7 +1330,7 @@ function buildActivePastelBuilding(
     baseMaterials: [bodyMat, accentMat],
     isBoosted,
     isGray: false,
-    worldPos: new THREE.Vector3(wx, 0, wz),
+    worldPos: new THREE.Vector3(cx, 0, cz),
     height: h,
   };
 }

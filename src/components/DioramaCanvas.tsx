@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import type { BuildingRecord, DistrictMeta } from '../types/diorama';
+import type { BuildingRecord, DistrictMeta, VenueCategory } from '../types/diorama';
 import type { MapIrV2 } from '../types/irV2';
+import type { FeaturedOverlay } from '../types/overlay';
 import { lonLatToWorldXZ } from '../pipeline/irConverter';
 import {
   WORLD_MAX_SPAN,
@@ -19,7 +20,10 @@ export type NavMode = 'pan' | 'orbit';
 interface DioramaCanvasProps {
   mapIr: MapIrV2;
   district: DistrictMeta;
-  buildings: BuildingRecord[];
+  /** Couche 2 : bâtiments spécifiques (≤5%) avec données enregistrées */
+  overlay: FeaturedOverlay;
+  /** Catégorie de filtre active pour atténuer les catégories non ciblées */
+  activeCategory: VenueCategory | 'all';
   matchedBuildingIds: Set<string>;
   selectedBuildingId: string | null;
   selectedFeaturedId: string | null;
@@ -69,7 +73,8 @@ function getCameraGoalForDistrict(
 export function DioramaCanvas({
   mapIr,
   district,
-  buildings,
+  overlay,
+  activeCategory,
   matchedBuildingIds,
   selectedBuildingId,
   selectedFeaturedId,
@@ -90,6 +95,7 @@ export function DioramaCanvas({
   const hoveredIdRef = useRef<string | null>(null);
   const hoveredFeaturedRef = useRef<IrFeaturedRef | null>(null);
   const navModeRef = useRef<NavMode>(navMode);
+  const activeCategoryRef = useRef(activeCategory);
 
   useEffect(() => {
     onSelectRef.current = onSelectBuilding;
@@ -111,8 +117,12 @@ export function DioramaCanvas({
     selectedFeaturedIdRef.current = selectedFeaturedId;
   }, [selectedFeaturedId]);
 
+  useEffect(() => {
+    activeCategoryRef.current = activeCategory;
+  }, [activeCategory]);
+
   const apiRef = useRef<{
-    rebuildScene: (ir: MapIrV2, list: BuildingRecord[]) => void;
+    rebuildScene: (ir: MapIrV2, ov: FeaturedOverlay) => void;
     updateHighlights: () => void;
     setNavMode: (mode: NavMode) => void;
     flyTo: (pos: [number, number, number], target: [number, number, number]) => void;
@@ -297,6 +307,7 @@ export function DioramaCanvas({
       const matched = matchedIdsRef.current;
       const selectedId = selectedIdRef.current;
       const hoveredId = hoveredIdRef.current;
+      const activeCat = activeCategoryRef.current;
 
       for (const ref of currentDiorama.buildingRefs) {
         if (ref.isGray) continue;
@@ -322,6 +333,19 @@ export function DioramaCanvas({
           else ringMat.opacity = 0.14;
         }
       }
+
+      // Tri par catégorie : les meshes overlay des catégories non ciblées
+      // s'estompent au profit de la catégorie filtrée (restaurants, lieux
+      // publics, entreprises…)
+      currentDiorama.featuredMeshes.forEach((mesh, i) => {
+        const mat = mesh.material as THREE.MeshStandardMaterial;
+        const cat = currentDiorama!.featuredMeshCategories[i];
+        const dim = activeCat !== 'all' && cat !== activeCat;
+        mat.transparent = dim;
+        mat.opacity = dim ? 0.16 : 1.0;
+        mat.needsUpdate = true;
+      });
+
       updateSignVisibility();
     }
 
@@ -403,7 +427,7 @@ export function DioramaCanvas({
       });
     }
 
-    function rebuildScene(ir: MapIrV2, list: BuildingRecord[]) {
+    function rebuildScene(ir: MapIrV2, ov: FeaturedOverlay) {
       if (currentDiorama) {
         scene.remove(currentDiorama.root);
         currentDiorama.dispose();
@@ -412,7 +436,7 @@ export function DioramaCanvas({
       scene.fog = new THREE.FogExp2(ir.style.palette.bg, 0.0022);
       currentDiorama = buildUnifiedIrDiorama(
         ir,
-        list,
+        ov,
         renderer.capabilities.getMaxAnisotropy()
       );
       scene.add(currentDiorama.root);
@@ -454,7 +478,16 @@ export function DioramaCanvas({
       requestRender,
     };
 
-    rebuildScene(mapIr, buildings);
+    rebuildScene(mapIr, overlay);
+
+    // Vagues animées : horloge douce qui redessine la scène ~20×/s
+    // (l'eau utilise uTime dans son shader ; le reste de la scène est statique)
+    const waterTimer = window.setInterval(() => {
+      if (currentDiorama) {
+        currentDiorama.waterTime.value = performance.now() * 0.001;
+        requestRender();
+      }
+    }, 50);
 
     const onControlStart = () => {
       activeTransition = false;
@@ -645,6 +678,7 @@ export function DioramaCanvas({
     window.addEventListener('resize', handleResize);
 
     return () => {
+      clearInterval(waterTimer);
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       window.removeEventListener('resize', handleResize);
@@ -675,10 +709,10 @@ export function DioramaCanvas({
     apiRef.current?.setNavMode(navMode);
   }, [navMode]);
 
-  // Rebuild when IR v2 JSON or style changes (strictly faithful to locked IR!)
+  // Rebuild when IR v2 JSON or overlay changes (strictly faithful to locked IR!)
   useEffect(() => {
-    apiRef.current?.rebuildScene(mapIr, buildings);
-  }, [mapIr, buildings]);
+    apiRef.current?.rebuildScene(mapIr, overlay);
+  }, [mapIr, overlay]);
 
   // Fly smoothly when district focus changes
   useEffect(() => {
@@ -702,7 +736,7 @@ export function DioramaCanvas({
       }
     }
     apiRef.current?.requestRender();
-  }, [matchedBuildingIds, selectedBuildingId]);
+  }, [matchedBuildingIds, selectedBuildingId, activeCategory]);
 
   // Focus the camera & highlight ring on a selected claimable featured building
   useEffect(() => {

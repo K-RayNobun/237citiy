@@ -46,6 +46,18 @@ export const CATEGORY_META: Record<
     softBg: '#E9F5F0',
     textHex: '#2F6F56',
   },
+  public: {
+    label: 'Lieux publics',
+    color: '#5FA8A0',
+    softBg: '#E7F4F2',
+    textHex: '#2E6B65',
+  },
+  entreprise: {
+    label: 'Entreprises & Bureaux',
+    color: '#8899C9',
+    softBg: '#EEF1F9',
+    textHex: '#43508A',
+  },
 };
 
 /**

@@ -4,6 +4,7 @@ import { GoogleMapsView } from './components/GoogleMapsView';
 import { TopBar } from './components/TopBar';
 import { BottomDock } from './components/BottomDock';
 import { BuildingDrawer } from './components/BuildingDrawer';
+import { PlaceDrawer } from './components/PlaceDrawer';
 import { MerchantModal } from './components/MerchantModal';
 import { VibeModal } from './components/VibeModal';
 import { PipelineModal } from './components/PipelineModal';
@@ -14,16 +15,17 @@ import type {
   ShopListing,
 } from './types/diorama';
 import type { MapIrV2 } from './types/irV2';
+import type { OverlayEntry } from './types/overlay';
 import {
-  getAllBuildings,
   getDefaultIrV2,
   getDistrictById,
   getDistricts,
+  getFeaturedOverlay,
   getMapsProviderConfig,
   type MapsMode,
 } from './services/mapsProvider';
 import { semanticSearchShops } from './services/geminiService';
-import { getMatchingBuildingIds, CATEGORY_META } from './utils/filters';
+import { CATEGORY_META, formatXaf, getMatchingBuildingIds } from './utils/filters';
 import { irToLonLat } from './pipeline/irConverter';
 import { WORLD_MAX_SPAN, type IrFeaturedRef } from './scene/buildIrDiorama';
 
@@ -33,9 +35,45 @@ export default function App() {
   const districts = useMemo(() => getDistricts(), []);
   const mapsConfig = useMemo(() => getMapsProviderConfig(), []);
   const defaultIr = useMemo(() => getDefaultIrV2(), []);
+  const overlay = useMemo(() => getFeaturedOverlay(), []);
+
+  // Couche 2 — commerces enregistrés issus de l'overlay (snappés sur des
+  // empreintes OSM réelles) ; la couche de base reste 100% neutre.
   const allActiveBuildings = useMemo(
-    () => getAllBuildings().filter((b) => b.kind !== 'gray'),
-    []
+    () =>
+      overlay.entries
+        .filter((e) => e.business)
+        .map((e) => e.business as BuildingRecord),
+    [overlay]
+  );
+  const overlayByOsm = useMemo(
+    () => new Map(overlay.entries.map((e) => [e.osmId, e] as const)),
+    [overlay]
+  );
+  const footprintById = useMemo(
+    () => new Map(defaultIr.layers.buildings.map((b) => [b.id, b] as const)),
+    [defaultIr]
+  );
+
+  /** Coordonnées réelles WGS84 d'une entrée overlay (centroïde d'empreinte). */
+  const entryLonLat = useCallback(
+    (entry: OverlayEntry): [number, number] => {
+      const fb = footprintById.get(entry.osmId);
+      if (!fb || fb.points.length === 0) return [9.7, 4.041];
+      const { coord_space, geo_bounds } = defaultIr.meta;
+      let cx = 0;
+      let cy = 0;
+      for (const [x, y] of fb.points) {
+        cx += x;
+        cy += y;
+      }
+      return irToLonLat(
+        [cx / fb.points.length, cy / fb.points.length],
+        geo_bounds,
+        coord_space
+      );
+    },
+    [footprintById, defaultIr]
   );
 
   const [mapIr, setMapIr] = useState<MapIrV2>(defaultIr);
@@ -46,6 +84,8 @@ export default function App() {
   const [navMode, setNavMode] = useState<NavMode>('orbit');
   const [resetTrigger, setResetTrigger] = useState(0);
   const [selectedFeatured, setSelectedFeatured] = useState<IrFeaturedRef | null>(null);
+  /** Lieu overlay ouvert dans la pop-up « lieu recensé » */
+  const [selectedPlace, setSelectedPlace] = useState<OverlayEntry | null>(null);
 
   const [filters, setFilters] = useState<FilterState>({
     query: '',
@@ -102,12 +142,15 @@ export default function App() {
         else if (merchantOpen) setMerchantOpen(false);
         else if (vibeOpen) setVibeOpen(false);
         else if (selectedBuilding) setSelectedBuilding(null);
-        else if (selectedFeatured) setSelectedFeatured(null);
+        else if (selectedPlace) {
+          setSelectedPlace(null);
+          setSelectedFeatured(null);
+        } else if (selectedFeatured) setSelectedFeatured(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [pipelineOpen, merchantOpen, vibeOpen, selectedBuilding, selectedFeatured]);
+  }, [pipelineOpen, merchantOpen, vibeOpen, selectedBuilding, selectedFeatured, selectedPlace]);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -191,61 +234,71 @@ export default function App() {
     setMerchantOpen(true);
   }, []);
 
-  // Click on a colored claimable featured building (~5% of the OSM inventory):
-  // convert it into a synthetic claimable BuildingRecord and open the claim flow.
+  // Clic sur un bâtiment spécifique de l'overlay (≤5%) : ouvre soit la fiche
+  // commerce riche (BuildingDrawer) soit la pop-up « lieu recensé » (PlaceDrawer)
+  // stylée comme la maquette. La réclamation se fait depuis la pop-up.
   const handleSelectFeatured = useCallback(
     (ref: IrFeaturedRef | null) => {
       setSelectedFeatured(ref);
-      if (!ref) return;
-
-      // world → IR → WGS84 for a real-world address anchor
-      const { coord_space, geo_bounds } = mapIr.meta;
-      const maxDim = Math.max(coord_space.width, coord_space.height);
-      const scale = WORLD_MAX_SPAN / maxDim;
-      const irPt: [number, number] = [
-        ref.worldPos.x / scale + coord_space.width / 2,
-        ref.worldPos.z / scale + coord_space.height / 2,
-      ];
-      const [lng, lat] = irToLonLat(irPt, geo_bounds, coord_space);
-
-      // Nearest district for contextual labeling
-      let nearest = districts[0];
-      let bestDist = Infinity;
-      for (const d of districts) {
-        const dist = Math.hypot(d.center.lng - lng, d.center.lat - lat);
-        if (dist < bestDist) {
-          bestDist = dist;
-          nearest = d;
-        }
+      if (!ref) {
+        setSelectedPlace(null);
+        return;
       }
+      const entry = overlayByOsm.get(ref.id);
+      if (!entry) return;
+      if (entry.business) {
+        // Commerce enregistré riche → fiche vitrine complète
+        setSelectedPlace(null);
+        setSelectedBuilding(entry.business);
+        setSelectedShopHint(null);
+        return;
+      }
+      setSelectedBuilding(null);
+      setSelectedShopHint(null);
+      setSelectedPlace(entry);
+    },
+    [overlayByOsm]
+  );
 
-      const catMeta = CATEGORY_META[ref.category];
+  // Sélection d'un lieu recensé depuis la liste triée (BottomDock).
+  // selectedFeaturedId suffit : DioramaCanvas résout le ref caméra par ID.
+  const handleSelectPlaceFromList = useCallback((entry: OverlayEntry) => {
+    setSelectedBuilding(null);
+    setSelectedShopHint(null);
+    setSelectedPlace(entry);
+  }, []);
+
+  // Réclamation d'un lieu overlay → MerchantModal avec fiche synthétique
+  const handleClaimPlaceEntry = useCallback(
+    (entry: OverlayEntry) => {
+      const [lng, lat] = entryLonLat(entry);
+      const district = getDistrictById(
+        (entry.districtId as DistrictId) ?? 'all'
+      );
+      const catMeta = CATEGORY_META[entry.category];
       const synthetic: BuildingRecord = {
-        id: `featured-${ref.id}`,
-        districtId: nearest.id === 'all' ? 'akwa' : nearest.id,
-        name: ref.label ?? 'Emplacement à réclamer',
+        id: `place-${entry.osmId}`,
+        districtId: entry.districtId === 'all' ? 'akwa' : ((entry.districtId as DistrictId) ?? 'akwa'),
+        name: entry.registered?.name ?? entry.label ?? 'Lieu recensé',
         kind: 'single',
         style: 'block',
-        address: `Douala · ${nearest.name} · ${catMeta.label} — emplacement disponible`,
+        address: `Douala · ${district.name} · ${catMeta.label}${
+          entry.claim.monthlyXaf ? ` — ${formatXaf(entry.claim.monthlyXaf)}/mois` : ''
+        }`,
         lat,
         lng,
-        x: ref.worldPos.x,
-        z: ref.worldPos.z,
-        width: ref.size.w,
-        depth: ref.size.d,
+        x: 0,
+        z: 0,
+        width: 1,
+        depth: 1,
         height: 1.45,
         bodyColor: catMeta.color,
         shops: [],
       };
       setClaimContext({ building: synthetic, shop: null });
       setMerchantOpen(true);
-      showToast(
-        ref.label
-          ? `« ${ref.label} » — emplacement ${catMeta.label.toLowerCase()} disponible à la réclamation.`
-          : `Emplacement ${catMeta.label.toLowerCase()} disponible à la réclamation.`
-      );
     },
-    [mapIr, districts, showToast]
+    [entryLonLat]
   );
 
   const handleOpenMerchantModal = useCallback(() => {
@@ -279,10 +332,11 @@ export default function App() {
           <DioramaCanvas
             mapIr={mapIr}
             district={activeDistrict}
-            buildings={districtBuildings}
+            overlay={overlay}
+            activeCategory={filters.category}
             matchedBuildingIds={matchedBuildingIds}
             selectedBuildingId={selectedBuilding?.id ?? null}
-            selectedFeaturedId={selectedFeatured?.id ?? null}
+            selectedFeaturedId={selectedFeatured?.id ?? selectedPlace?.osmId ?? null}
             cameraPreset={cameraPreset}
             navMode={navMode}
             onSelectBuilding={(b) => {
@@ -344,8 +398,23 @@ export default function App() {
         />
       )}
 
+      {/* Pop-up « lieu recensé » de la couche overlay, stylée maquette */}
+      {!selectedBuilding && selectedPlace && mapsMode === 'diorama' && (
+        <PlaceDrawer
+          entry={selectedPlace}
+          lat={entryLonLat(selectedPlace)[1]}
+          lng={entryLonLat(selectedPlace)[0]}
+          district={getDistrictById((selectedPlace.districtId as DistrictId) ?? 'all')}
+          onClaim={handleClaimPlaceEntry}
+          onClose={() => {
+            setSelectedPlace(null);
+            setSelectedFeatured(null);
+          }}
+        />
+      )}
+
       {/* Collapsible Bottom Control Dock */}
-      {!selectedBuilding && (
+      {!selectedBuilding && !selectedPlace && (
         <BottomDock
           buildings={districtBuildings}
           matchedIds={matchedBuildingIds}
@@ -354,6 +423,9 @@ export default function App() {
             setSelectedBuilding(b);
             setSelectedShopHint(null);
           }}
+          places={overlay.entries}
+          activeCategory={filters.category}
+          onSelectPlace={handleSelectPlaceFromList}
           cameraPreset={cameraPreset}
           onChangeCameraPreset={(p) => {
             setCameraPreset(p);

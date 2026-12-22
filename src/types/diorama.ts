@@ -6,7 +6,9 @@ export type VenueCategory =
   | 'mode'
   | 'tech'
   | 'beaute'
-  | 'services';
+  | 'services'
+  | 'public'
+  | 'entreprise';
 
 export type BuildingKind = 'single' | 'multi' | 'landmark' | 'gray';
 
