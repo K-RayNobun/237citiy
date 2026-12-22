@@ -193,6 +193,31 @@ function createDistrictPinTexture(label: string, accent: string): THREE.CanvasTe
   return tex;
 }
 
+/**
+ * Amélioration 3 — LOD géométrique : simplification radiale d'une
+ * empreinte. Les points plus proches que `eps` du dernier point conservé
+ * sont supprimés (premier et dernier toujours gardés). Les empreintes OSM
+ * très détaillées (20–40 sommets) tombent à 5–10 sommets sans différence
+ * visible à l'échelle de la maquette — moins de triangles à extruder,
+ * fusionner et dessiner.
+ */
+function simplifyRing(pts: Array<[number, number]>, eps: number): Array<[number, number]> {
+  if (pts.length <= 4) return pts;
+  const out: Array<[number, number]> = [pts[0]];
+  for (let i = 1; i < pts.length - 1; i++) {
+    const [lx, lz] = out[out.length - 1];
+    const [x, z] = pts[i];
+    const dx = x - lx;
+    const dz = z - lz;
+    if (dx * dx + dz * dz >= eps * eps) out.push(pts[i]);
+  }
+  out.push(pts[pts.length - 1]);
+  return out;
+}
+
+/** Seuil LOD pour le parc gris (non interactif, hauteur uniforme). */
+const GRAY_LOD_EPS = 0.09;
+
 function createBeaconPinTexture(accentHex: string, isBoosted: boolean): THREE.CanvasTexture {
   const size = 96;
   const canvas = document.createElement('canvas');
@@ -591,7 +616,12 @@ export function buildUnifiedIrDiorama(
     if (fb.points.length < 3) continue;
     // Les bâtiments de l'overlay sont rendus séparément, sur la MÊME empreinte
     if (overlayByOsm.has(fb.id)) continue;
-    const worldPts = fb.points.map((pt) => irToWorldXZ(pt, coord_space, WORLD_MAX_SPAN));
+    // Amélioration 3 — LOD : simplification du contour des bâtiments gris
+    // (le parc interactif overlay garde ses empreintes exactes).
+    const worldPts = simplifyRing(
+      fb.points.map((pt) => irToWorldXZ(pt, coord_space, WORLD_MAX_SPAN)),
+      GRAY_LOD_EPS
+    );
     let cx = 0;
     let cz = 0;
     for (const [wx, wz] of worldPts) {

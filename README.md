@@ -99,13 +99,32 @@ journal du fournisseur SMS.
 
 - **Manifest installable** + icônes (dont masquable) + raccourcis Akwa/Bonanjo ;
 - **Service worker** (`public/sw.js`) : navigations network-first avec fallback
-  app-shell, assets hashés cache-first, **IR v2 3 Mo en stale-while-revalidate**
-  — la ville reste consultable hors-ligne —, `/api/*` jamais caché ;
-- **Code splitting** : l'IR v2 (2,99 Mo) et l'overlay (275 Ko) sont des chunks
-  séparés chargés dynamiquement, les vues/modales secondaires (Google Maps,
-  Commerçant, Vibe, Pipeline) en `React.lazy` — le bundle initial passe de
-  ~1 Mo + 3 Mo à ~950 Ko (256 Ko gzip) et la scène s'affiche pendant que
-  les données arrivent.
+  app-shell, assets hashés cache-first, **IR v2 en stale-while-revalidate par
+  chunk de quartier** — la ville reste consultable hors-ligne —, `/api/*`
+  jamais caché, **Background Sync** pour rejouer les actions citoyennes
+  mises en file hors-ligne ;
+- **Code splitting** : l'IR v2 et l'overlay sont des chunks séparés chargés
+  dynamiquement, les vues/modales secondaires (Google Maps, Commerçant,
+  Vibe, Pipeline) en `React.lazy` — le bundle initial passe à ~950 Ko
+  (256 Ko gzip) et la scène s'affiche pendant que les données arrivent.
+
+### IR découpé par quartier — amélioration 3
+
+Le chunk monolithique de 2,99 Mo est remplacé par un noyau commun
+(`core.json`, 365 Ko : routes, eau, parcs, méta) + un chunk de bâtiments
+par quartier (`district_akwa|bonanjo|bonapriso.json`, 0,7–1,1 Mo).
+Premier rendu interactif dès l'arrivée du noyau + premier quartier ; les
+autres sont fusionnés à leur arrivée. Chaque chunk est caché séparément
+par le service worker et un visiteur mono-quartier télécharge ~215–310 Ko
+gzip au lieu de 664 Ko. Le parc gris (non interactif) est en plus simplifié
+géométriquement (LOD) à l'extrusion.
+
+Après toute régénération de `src/data/doualaIrV2.json`
+(`scripts/fetchDoualaOsm.ts` / `finalizeIr.ts`), relancer le découpage :
+
+```bash
+npm run split:ir   # vérifie l'intégrité 13 917/13 917 bâtiments
+```
 
 ## Nouveautés v2.0 — Extraction intégrale Voie A, mer & zones vertes, navigation libre
 

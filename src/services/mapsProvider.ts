@@ -6,20 +6,102 @@ import type { FeaturedOverlay } from '../types/overlay';
 const typedDataset = dataset as unknown as DoualaDataset;
 
 /**
- * Évolution 15 — performance : l'IR v2 (≈3 Mo) et l'overlay (≈300 Ko)
- * sont chargés en chunks séparés via import dynamique, avec cache de
- * promesse : ils ne bloquent plus le parse du bundle initial.
+ * Évolution 15 — performance : l'overlay (≈300 Ko) est chargé en chunk
+ * séparé via import dynamique, avec cache de promesse.
+ *
+ * Amélioration 3 — l'IR v2 (≈3 Mo) est découpé par quartier (script
+ * scripts/splitIrByDistrict.ts) : un noyau commun (routes, eau, parcs,
+ * méta) + un chunk de bâtiments par quartier. Le rendu démarre dès que le
+ * premier quartier est prêt, les autres sont fusionnés en arrivée — et un
+ * visiteur qui ne regarde qu'un quartier ne télécharge que son chunk
+ * (≈0,7–1,1 Mo au lieu de 2,99 Mo), chaque chunk étant caché séparément
+ * par le service worker.
  */
-let irPromise: Promise<MapIrV2> | null = null;
 let overlayPromise: Promise<FeaturedOverlay> | null = null;
 
-export function loadDefaultIrV2(): Promise<MapIrV2> {
-  if (!irPromise) {
-    irPromise = import('../data/doualaIrV2.json').then(
-      (m) => m.default as unknown as MapIrV2
+export interface IrDistrictPayload {
+  district: string;
+  buildings: import('../types/irV2').IrBuildingFootprint[];
+  landmarks: import('../types/irV2').IrLandmark[];
+}
+
+const corePromise: Promise<MapIrV2> = import('../data/ir/core.json').then(
+  (m) => m.default as unknown as MapIrV2
+);
+
+const DISTRICT_LOADERS: Record<string, () => Promise<IrDistrictPayload>> = {
+  akwa: () => import('../data/ir/district_akwa.json').then((m) => m.default as unknown as IrDistrictPayload),
+  bonanjo: () => import('../data/ir/district_bonanjo.json').then((m) => m.default as unknown as IrDistrictPayload),
+  bonapriso: () => import('../data/ir/district_bonapriso.json').then((m) => m.default as unknown as IrDistrictPayload),
+};
+
+export const IR_DISTRICTS = ['akwa', 'bonanjo', 'bonapriso'] as const;
+
+/** Charge le noyau + les quartiers demandés et assemble un MapIrV2 complet. */
+export async function loadIrForDistricts(
+  districtIds: readonly string[] = IR_DISTRICTS
+): Promise<MapIrV2> {
+  const [core, ...parts] = await Promise.all([
+    Promise.resolve(corePromise),
+    ...districtIds.map((id) => DISTRICT_LOADERS[id]?.() ?? Promise.resolve(null)),
+  ]);
+  const valid = parts.filter((p): p is IrDistrictPayload => p !== null);
+  return assembleIr(core, valid);
+}
+
+function assembleIr(core: MapIrV2, parts: IrDistrictPayload[]): MapIrV2 {
+  return {
+    ...core,
+    layers: {
+      ...core.layers,
+      buildings: parts.flatMap((p) => p.buildings),
+      landmarks: parts.flatMap((p) => p.landmarks),
+    },
+  };
+}
+
+/** Charge progressivement : résout dès le premier quartier, puis notifie. */
+export function loadIrProgressive(
+  onDistrictLoaded: (ir: MapIrV2) => void,
+  districtIds: readonly string[] = IR_DISTRICTS
+): { first: Promise<MapIrV2>; done: Promise<MapIrV2> } {
+  let assembled: IrDistrictPayload[] = [];
+  const coreP = Promise.resolve(corePromise);
+
+  // Chaque chunk est promis indépendamment ; dès l'arrivée d'un chunk
+  // (après le noyau), on émet une version assemblée exploitable.
+  const districtPs = districtIds.map((id) =>
+    (DISTRICT_LOADERS[id]?.() ?? Promise.resolve(null)).then((payload) => {
+      if (!payload) return null;
+      assembled = [...assembled, payload];
+      return payload;
+    })
+  );
+
+  const first = coreP.then(async (core) => {
+    const firstPayload = await Promise.race(
+      districtPs.filter((p) => p !== null) as Promise<IrDistrictPayload>[]
     );
-  }
-  return irPromise;
+    const ir = assembleIr(core, [firstPayload]);
+    onDistrictLoaded(ir);
+    return ir;
+  });
+
+  const done = coreP.then(async (core) => {
+    const payloads = (await Promise.all(districtPs)).filter(
+      (p): p is IrDistrictPayload => p !== null
+    );
+    const ir = assembleIr(core, payloads);
+    onDistrictLoaded(ir);
+    return ir;
+  });
+
+  return { first, done };
+}
+
+/** Compat : IR complet (les 3 quartiers) en une seule promesse. */
+export function loadDefaultIrV2(): Promise<MapIrV2> {
+  return loadIrForDistricts(IR_DISTRICTS);
 }
 
 export function loadFeaturedOverlay(): Promise<FeaturedOverlay> {

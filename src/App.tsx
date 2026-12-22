@@ -38,8 +38,8 @@ import {
   getDistrictById,
   getDistricts,
   getMapsProviderConfig,
-  loadDefaultIrV2,
   loadFeaturedOverlay,
+  loadIrProgressive,
   type MapsMode,
 } from './services/mapsProvider';
 import { semanticSearchShops } from './services/geminiService';
@@ -54,20 +54,30 @@ export default function App() {
   const districts = useMemo(() => getDistricts(), []);
   const mapsConfig = useMemo(() => getMapsProviderConfig(), []);
 
-  // Évolution 15 — IR v2 (3 Mo) et overlay chargés en chunks séparés,
-  // en parallèle du boot : écran d'attente pastel pendant le chargement.
+  // Évolution 15 + amélioration 3 — IR v2 découpé par quartier, chargé en
+  // chunks séparés en parallèle du boot : écran d'attente pastel pendant le
+  // chargement, premier rendu dès l'arrivée du noyau + premier quartier,
+  // fusion des suivants à leur arrivée (progressif).
   const [defaultIr, setDefaultIr] = useState<MapIrV2 | null>(null);
   const [overlay, setOverlay] = useState<FeaturedOverlay | null>(null);
+  /** IR personnalisé appliqué via PipelineModal (prioritaire sur le défaut). */
+  const [customIrApplied, setCustomIrApplied] = useState(false);
   useEffect(() => {
     let alive = true;
-    Promise.all([loadDefaultIrV2(), loadFeaturedOverlay()]).then(
-      ([ir, ov]) => {
-        if (alive) {
-          setDefaultIr(ir);
-          setOverlay(ov);
-        }
+    // Amélioration 3 — chaque quartier arrivé déclenche un rendu
+    // exploitable ; le premier suffit à devenir interactif.
+    const { first, done } = loadIrProgressive((ir) => {
+      if (alive) setDefaultIr(ir);
+    });
+    Promise.all([first, loadFeaturedOverlay()]).then(([ir, ov]) => {
+      if (alive) {
+        setDefaultIr((prev) => prev ?? ir);
+        setOverlay(ov);
       }
-    );
+    });
+    done.catch(() => {
+      /* un chunk en échec ne bloque pas le rendu des autres */
+    });
     return () => {
       alive = false;
     };
@@ -120,8 +130,10 @@ export default function App() {
 
   const [mapIr, setMapIr] = useState<MapIrV2 | null>(null);
   useEffect(() => {
-    if (defaultIr && !mapIr) setMapIr(defaultIr);
-  }, [defaultIr, mapIr]);
+    // Suit l'IR progressif (nouveau quartier fusionné) tant que
+    // l'utilisateur n'a pas appliqué un IR personnalisé via PipelineModal.
+    if (defaultIr && !customIrApplied) setMapIr(defaultIr);
+  }, [defaultIr, customIrApplied]);
   const [activeDistrictId, setActiveDistrictId] = useState<DistrictId>('all');
   const [mapsMode, setMapsMode] = useState<MapsMode>(mapsConfig.defaultMode);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('isometric');
@@ -432,7 +444,7 @@ export default function App() {
   }, []);
 
   // Évolution 15 — écran d'attente tant que l'IR n'est pas prêt
-  // (l'import dynamique de 3 Mo se charge en parallèle du boot).
+  // (le noyau + premier quartier suffisent : amélioration 3).
   if (!mapIr || !defaultIr) {
     return (
       <div className="flex h-screen w-screen flex-col items-center justify-center bg-[#E6F0F6] gap-4">
@@ -443,7 +455,8 @@ export default function App() {
           <div className="h-full w-1/3 animate-[loadingbar_1.1s_ease-in-out_infinite] rounded-full bg-[#3E6B8C]" />
         </div>
         <p className="text-xs text-slate-500">
-          Chargement des 13 917 bâtiments d’Akwa, Bonanjo et Bonapriso…
+          Chargement des quartiers d’Akwa, Bonanjo et Bonapriso — le premier
+          prêt s’affiche immédiatement…
         </p>
         <style>{`@keyframes loadingbar { 0% { transform: translateX(-120%);} 100% { transform: translateX(320%);} }`}</style>
       </div>
@@ -698,6 +711,7 @@ export default function App() {
             defaultIr={defaultIr}
             onApplyIr={(next) => {
               setMapIr(next);
+              setCustomIrApplied(true);
               setMapsMode('diorama');
               showToast(`Carte IR v2 appliquée (${next.layers.roads.length} routes, ${next.layers.buildings.length} bâtiments).`);
             }}
