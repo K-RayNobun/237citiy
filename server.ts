@@ -6,6 +6,8 @@ import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
 import { cosineSimilarity } from './src/utils/filters';
 import { convertOsmToIrV2 } from './src/pipeline/irConverter';
+import { createApiV1Router } from './server/routes/v1';
+import { getDb, migrate, pruneExpired } from './server/db';
 import type { BuildingRecord, DoualaDataset, GroundingSource } from './src/types/diorama';
 import type { RawOsmResponse } from './src/types/irV2';
 
@@ -181,8 +183,17 @@ const SemanticEnrichSchema = z.object({
 });
 
 async function startServer() {
+  // Évolution 14 — persistance SQLite : migrations au démarrage puis purge
+  // opportuniste toutes les heures.
+  migrate(getDb());
+  const pruneTimer = setInterval(() => pruneExpired(getDb()), 3600_000);
+  pruneTimer.unref?.();
+
   const app = express();
   app.use(express.json({ limit: '1mb' }));
+
+  // API versionnée — Évolution 14 (comptes, sessions, favoris…)
+  app.use('/api/v1', createApiV1Router());
 
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({
