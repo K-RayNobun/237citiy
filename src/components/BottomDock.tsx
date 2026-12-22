@@ -5,6 +5,7 @@ import {
   ChevronUp,
   Globe2,
   Hand,
+  Heart,
   Layers,
   Map as MapIcon,
   Orbit,
@@ -26,6 +27,9 @@ interface BottomDockProps {
   places: OverlayEntry[];
   activeCategory: VenueCategory | 'all';
   onSelectPlace: (entry: OverlayEntry) => void;
+  /** Amélioration 1 — entrées overlay favorites (recentrage caméra au clic) */
+  favoritePlaces: OverlayEntry[];
+  loggedIn: boolean;
   cameraPreset: CameraPreset;
   onChangeCameraPreset: (p: CameraPreset) => void;
   navMode: NavMode;
@@ -37,7 +41,7 @@ interface BottomDockProps {
   onOpenPipelineModal: () => void;
 }
 
-type DirectoryTab = 'commerces' | 'recenses';
+type DirectoryTab = 'commerces' | 'recenses' | 'favoris';
 
 export function BottomDock({
   buildings,
@@ -47,6 +51,8 @@ export function BottomDock({
   places,
   activeCategory,
   onSelectPlace,
+  favoritePlaces,
+  loggedIn,
   cameraPreset,
   onChangeCameraPreset,
   navMode,
@@ -85,11 +91,12 @@ export function BottomDock({
         <div className="pointer-events-auto w-[min(400px,92vw)] max-h-72 overflow-hidden rounded-2xl bg-[rgba(255,255,255,0.97)] p-2 shadow-xl border border-slate-200/80 flex flex-col">
           {/* Onglets */}
           <div className="flex items-center justify-between gap-2 px-1 pb-2">
-            <div className="grid grid-cols-2 gap-1 rounded-xl bg-slate-100 p-1 flex-1">
+            <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-1 flex-1">
               {(
                 [
-                  ['recenses', `Lieux recensés (${sortedPlaces.length})`],
-                  ['commerces', `Commerces vitrines (${activeBuildings.length})`],
+                  ['recenses', `Lieux (${sortedPlaces.length})`],
+                  ['commerces', `Vitrines (${activeBuildings.length})`],
+                  ['favoris', `Favoris (${favoritePlaces.length})`],
                 ] as Array<[DirectoryTab, string]>
               ).map(([tabKey, label]) => (
                 <button
@@ -180,6 +187,52 @@ export function BottomDock({
                 )}
               </div>
             </>
+          )}
+
+          {directoryTab === 'favoris' && (
+            <div className="overflow-y-auto diorama-scroll">
+              {!loggedIn ? (
+                <p className="px-3 py-4 text-center text-xs text-slate-500">
+                  Connectez-vous pour retrouver vos lieux favoris sur tous vos appareils.
+                </p>
+              ) : favoritePlaces.length === 0 ? (
+                <p className="px-3 py-4 text-center text-xs text-slate-500">
+                  Aucun favori pour l'instant — touchez le cœur sur la fiche d'un lieu pour le
+                  retrouver ici (+2 XP à l'ajout).
+                </p>
+              ) : (
+                <ul className="space-y-0.5 pb-1">
+                  {favoritePlaces.map((p) => {
+                    const catMeta = CATEGORY_META[p.category];
+                    const name = p.registered?.name ?? p.label ?? 'Lieu recensé';
+                    return (
+                      <li key={p.osmId}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (p.business) onSelectBuilding(p.business);
+                            else onSelectPlace(p);
+                            setDirectoryOpen(false);
+                          }}
+                          className="flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-sm text-slate-800 hover:bg-rose-50 transition-colors cursor-pointer"
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <Heart className="h-3.5 w-3.5 shrink-0 fill-rose-500 text-rose-500" aria-hidden="true" />
+                            <span className="truncate font-medium">{name}</span>
+                          </span>
+                          <span
+                            className="ml-2 rounded-md px-1.5 py-0.5 text-[11px] font-medium whitespace-nowrap shrink-0"
+                            style={{ backgroundColor: catMeta.softBg, color: catMeta.textHex }}
+                          >
+                            {catMeta.label}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
           )}
 
           {directoryTab === 'commerces' && (

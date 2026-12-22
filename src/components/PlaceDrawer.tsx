@@ -4,6 +4,7 @@ import {
   Building2,
   Clock,
   Compass,
+  Heart,
   MapPin,
   Navigation,
   Sparkles,
@@ -26,6 +27,9 @@ interface PlaceDrawerProps {
   onRequireLogin: () => void;
   onReviewPosted: (xpGained: number) => void;
   onClaim: (entry: OverlayEntry) => void;
+  /** Amélioration 1 — favori ancré sur l'osm_id de l'entrée overlay */
+  isFavorite: boolean;
+  onToggleFavorite: () => void;
   onClose: () => void;
 }
 
@@ -43,6 +47,8 @@ export function PlaceDrawer({
   onRequireLogin,
   onReviewPosted,
   onClaim,
+  isFavorite,
+  onToggleFavorite,
   onClose,
 }: PlaceDrawerProps) {
   const [copied, setCopied] = useState(false);
@@ -129,14 +135,30 @@ export function PlaceDrawer({
             </span>
           </p>
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Fermer la fiche"
-          className="rounded-xl p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-900 transition-colors shrink-0 cursor-pointer"
-        >
-          <X className="h-5 w-5" />
-        </button>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            onClick={onToggleFavorite}
+            aria-pressed={isFavorite}
+            aria-label={isFavorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}
+            title={isFavorite ? 'Retirer des favoris' : 'Ajouter aux favoris (+2 XP)'}
+            className="rounded-xl p-2 transition-colors cursor-pointer hover:bg-slate-100"
+          >
+            <Heart
+              className={`h-5 w-5 transition-colors ${
+                isFavorite ? 'fill-rose-500 text-rose-500' : 'text-slate-300 hover:text-rose-400'
+              }`}
+            />
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Fermer la fiche"
+            className="rounded-xl p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
       </div>
 
       {/* Corps défilant */}

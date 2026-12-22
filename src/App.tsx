@@ -23,6 +23,7 @@ const MerchantDashboard = lazy(() =>
 );
 import { AuthModal } from './components/AuthModal';
 import { useSession } from './hooks/useSession';
+import { useFavorites } from './hooks/useFavorites';
 import { downloadMyData } from './services/authService';
 import type {
   BuildingRecord,
@@ -145,6 +146,8 @@ export default function App() {
   const [merchantOpen, setMerchantOpen] = useState(false);
   const [authOpen, setAuthOpen] = useState(false);
   const session = useSession();
+  // Amélioration 1 — favoris synchronisés avec /api/v1/me/favorites
+  const favorites = useFavorites(Boolean(session.user));
   const [claimContext, setClaimContext] = useState<{
     building: BuildingRecord | null;
     shop: ShopListing | null;
@@ -205,6 +208,48 @@ export default function App() {
       setToastMessage((prev) => (prev === msg ? null : prev));
     }, 3400);
   }, []);
+
+  // Amélioration 1 — bascule favori avec retour utilisateur (+2 XP à l'ajout)
+  const handleToggleFavorite = useCallback(
+    async (osmId: string) => {
+      if (!session.user) {
+        setAuthOpen(true);
+        return;
+      }
+      const res = await favorites.toggle(osmId);
+      if (!res.ok) {
+        showToast(res.error ?? 'Action impossible.');
+        return;
+      }
+      if (res.added && res.xpGained) {
+        session.refresh();
+        showToast(`Favori ajouté — +${res.xpGained} XP !`);
+      } else if (res.added) {
+        showToast('Favori ajouté.');
+      } else {
+        showToast('Favori retiré.');
+      }
+    },
+    [session, favorites, showToast]
+  );
+
+  /** Entrées overlay favorites (recensés + vitrines), pour l'onglet du dock. */
+  const favoriteEntries = useMemo(
+    () =>
+      [...favorites.ids]
+        .map((id) => overlayByOsm.get(id))
+        .filter((e): e is OverlayEntry => Boolean(e)),
+    [favorites.ids, overlayByOsm]
+  );
+
+  /** Ancre OSM du bâtiment vitrine ouvert (si l'overlay le référence). */
+  const selectedBuildingOsmId = useMemo(() => {
+    if (!selectedBuilding) return null;
+    for (const entry of overlayByOsm.values()) {
+      if (entry.business?.id === selectedBuilding.id) return entry.osmId;
+    }
+    return null;
+  }, [selectedBuilding, overlayByOsm]);
 
   const currentHour = new Date().getHours();
   const matchedBuildingIds = useMemo(() => {
@@ -487,6 +532,15 @@ export default function App() {
           onRevealPromo={handleRevealPromo}
           onRequestRoute={handleRequestRoute}
           onClaimPlace={handleClaimPlace}
+          favoriteOsmId={selectedBuildingOsmId}
+          isFavorite={
+            selectedBuildingOsmId ? favorites.ids.has(selectedBuildingOsmId) : false
+          }
+          onToggleFavorite={
+            selectedBuildingOsmId
+              ? () => handleToggleFavorite(selectedBuildingOsmId)
+              : undefined
+          }
           onClose={() => {
             setSelectedBuilding(null);
             setSelectedShopHint(null);
@@ -508,6 +562,8 @@ export default function App() {
             showToast(`Avis publié — +${xp} XP !`);
           }}
           onClaim={handleClaimPlaceEntry}
+          isFavorite={favorites.ids.has(selectedPlace.osmId)}
+          onToggleFavorite={() => handleToggleFavorite(selectedPlace.osmId)}
           onClose={() => {
             setSelectedPlace(null);
             setSelectedFeatured(null);
@@ -528,6 +584,8 @@ export default function App() {
           places={activeOverlay.entries}
           activeCategory={filters.category}
           onSelectPlace={handleSelectPlaceFromList}
+          favoritePlaces={favoriteEntries}
+          loggedIn={Boolean(session.user)}
           cameraPreset={cameraPreset}
           onChangeCameraPreset={(p) => {
             setCameraPreset(p);

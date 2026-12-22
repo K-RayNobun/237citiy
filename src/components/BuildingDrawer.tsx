@@ -4,6 +4,7 @@ import {
   Clock,
   Copy,
   Gift,
+  Heart,
   MapPin,
   MessageCircle,
   Navigation,
@@ -34,6 +35,10 @@ interface BuildingDrawerProps {
   onRevealPromo: (shopId: string) => void;
   onRequestRoute: (building: BuildingRecord) => void;
   onClaimPlace: (building: BuildingRecord, shop?: ShopListing) => void;
+  /** Amélioration 1 — ancre OSM du bâtiment si l'overlay le référence */
+  favoriteOsmId?: string | null;
+  isFavorite?: boolean;
+  onToggleFavorite?: () => void;
   onClose: () => void;
 }
 
@@ -45,6 +50,9 @@ export function BuildingDrawer({
   onRevealPromo,
   onRequestRoute,
   onClaimPlace,
+  favoriteOsmId,
+  isFavorite = false,
+  onToggleFavorite,
   onClose,
 }: BuildingDrawerProps) {
   const [selectedShopId, setSelectedShopId] = useState<string>(
@@ -165,14 +173,32 @@ export function BuildingDrawer({
             </p>
           )}
         </div>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Fermer la fiche"
-          className="rounded-xl p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-900 transition-colors shrink-0 cursor-pointer"
-        >
-          <X className="h-5 w-5" />
-        </button>
+        <div className="flex shrink-0 items-center gap-0.5">
+          {favoriteOsmId && onToggleFavorite && (
+            <button
+              type="button"
+              onClick={onToggleFavorite}
+              aria-pressed={isFavorite}
+              aria-label={isFavorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}
+              title={isFavorite ? 'Retirer des favoris' : 'Ajouter aux favoris (+2 XP)'}
+              className="rounded-xl p-2 transition-colors cursor-pointer hover:bg-slate-100"
+            >
+              <Heart
+                className={`h-5 w-5 transition-colors ${
+                  isFavorite ? 'fill-rose-500 text-rose-500' : 'text-slate-300 hover:text-rose-400'
+                }`}
+              />
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Fermer la fiche"
+            className="rounded-xl p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
       </div>
 
       {/* Multi-shop switcher (1 building = 1 primary sheet grouping inner shops) */}
