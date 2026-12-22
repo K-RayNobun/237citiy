@@ -5,7 +5,9 @@ import fs from 'fs';
 import { GoogleGenAI } from '@google/genai';
 import { z } from 'zod';
 import { cosineSimilarity } from './src/utils/filters';
+import { convertOsmToIrV2 } from './src/pipeline/irConverter';
 import type { BuildingRecord, DoualaDataset, GroundingSource } from './src/types/diorama';
+import type { RawOsmResponse } from './src/types/irV2';
 
 const PORT = Number(process.env.PORT) || 3000;
 const isProd = process.env.NODE_ENV === 'production';
@@ -140,6 +142,42 @@ const PlacesSearchSchema = z.object({
   query: z.string().min(2).max(160),
   lat: z.number().finite(),
   lng: z.number().finite(),
+});
+
+const OverpassPipelineSchema = z.object({
+  mapId: z.string().min(1).max(60).default('custom_extract'),
+  name: z.string().min(1).max(100).default('Extrait Douala'),
+  bounds: z.object({
+    min_lon: z.number().finite().min(9.5).max(9.95),
+    min_lat: z.number().finite().min(3.85).max(4.2),
+    max_lon: z.number().finite().min(9.5).max(9.95),
+    max_lat: z.number().finite().min(3.85).max(4.2),
+  }),
+  simplifyEpsilon: z.number().min(0.2).max(12).default(1.4),
+  snapRadius: z.number().min(1).max(20).default(5.0),
+  includeBuildings: z.boolean().default(true),
+});
+
+const SemanticEnrichSchema = z.object({
+  mapName: z.string().min(1).max(120),
+  method: z.enum(['vector_registration', 'cv_skeletonization']),
+  imageBase64: z.string().max(4_000_000).optional(),
+  imageMimeType: z.enum(['image/png', 'image/jpeg', 'image/webp']).optional(),
+  features: z
+    .array(
+      z.object({
+        id: z.string().min(1).max(60),
+        target: z.enum(['road', 'park', 'water', 'landmark']),
+        currentClass: z.string().max(40).optional(),
+        currentLabel: z.string().max(120).nullable().optional(),
+        layer: z.number().int().min(-1).max(1).optional(),
+        confidence: z.number().min(0).max(1),
+        approxCenter: z.tuple([z.number(), z.number()]),
+        vertexCount: z.number().int().min(1).max(10000),
+      })
+    )
+    .min(1)
+    .max(60),
 });
 
 async function startServer() {
@@ -349,7 +387,7 @@ async function startServer() {
       }
 
       const ranked = cached
-        .filter((item) => item.districtId === districtId)
+        .filter((item) => districtId === 'all' || item.districtId === districtId)
         .map((item) => ({
           buildingId: item.buildingId,
           shopId: item.shopId,
@@ -449,6 +487,167 @@ async function startServer() {
         error: 'UPSTREAM_ERROR',
         message: 'Erreur réseau lors du contact avec Places API (New).',
       });
+    }
+  });
+
+  // 6) Pipeline IR v2 — Voie A: Live OpenStreetMap / Overpass vector extractor
+  app.post('/api/pipeline/overpass', async (req: Request, res: Response) => {
+    const parsed = OverpassPipelineSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Emprise (bounding box) invalide pour Douala.' });
+    }
+    const { mapId, name, bounds, simplifyEpsilon, snapRadius, includeBuildings } = parsed.data;
+    if (bounds.max_lon <= bounds.min_lon || bounds.max_lat <= bounds.min_lat) {
+      return res.status(400).json({ error: 'La bounding box doit avoir max > min.' });
+    }
+    const bbox = `${bounds.min_lat},${bounds.min_lon},${bounds.max_lat},${bounds.max_lon}`;
+    const bldClause = includeBuildings ? `way["building"](${bbox});` : '';
+    const query = `[out:json][timeout:25];(way["highway"~"^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link)$"](${bbox});way["highway"="residential"]["name"](${bbox});way["natural"="water"](${bbox});way["waterway"="riverbank"](${bbox});way["leisure"~"^(park|garden)$"](${bbox});${bldClause});out geom 320;`;
+
+    const mirrors = [
+      'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
+      'https://overpass-api.de/api/interpreter',
+      'https://lz4.overpass-api.de/api/interpreter',
+    ];
+    let lastError = '';
+    for (const url of mirrors) {
+      try {
+        const upstream = await fetch(url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+            'User-Agent': 'DoualaDioramaMaps/1.0',
+          },
+          body: `data=${encodeURIComponent(query)}`,
+        });
+        if (!upstream.ok) {
+          lastError = `HTTP ${upstream.status}`;
+          continue;
+        }
+        const raw = (await upstream.json()) as RawOsmResponse;
+        const ir = convertOsmToIrV2(raw, {
+          mapId,
+          name,
+          bounds,
+          simplifyEpsilon,
+          snapRadius,
+          maxRoads: 300,
+          maxBuildings: includeBuildings ? 240 : 0,
+        });
+        return res.json({ ir, rawElementCount: raw.elements?.length ?? 0 });
+      } catch (err) {
+        lastError = err instanceof Error ? err.message : String(err);
+      }
+    }
+    return res.status(502).json({
+      error: `Les serveurs Overpass publics sont momentanément saturés (${lastError || 'timeout'}). Utilisez la carte IR v2 pré-packagée ou réessayez.`,
+    });
+  });
+
+  // 7) Pipeline IR v2 — Stage 3: Gemini Semantic Enrichment (STRICTLY geometry-locked patch!)
+  app.post('/api/pipeline/semantic-enrich', async (req: Request, res: Response) => {
+    const parsed = SemanticEnrichSchema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Manifeste sémantique invalide.' });
+    }
+    const ai = getGeminiClient();
+    if (!ai) {
+      return res.status(503).json({
+        error: 'Clé GEMINI_API_KEY manquante côté serveur. Configurez Settings > Secrets.',
+      });
+    }
+
+    const { mapName, method, imageBase64, imageMimeType, features } = parsed.data;
+    const manifestText = features
+      .map(
+        (f) =>
+          `- id="${f.id}" target="${f.target}" class="${f.currentClass ?? '-'}" layer=${f.layer ?? 0} label=${JSON.stringify(f.currentLabel ?? null)} center=[${Math.round(f.approxCenter[0])},${Math.round(f.approxCenter[1])}] pts=${f.vertexCount} conf=${f.confidence.toFixed(2)}`
+      )
+      .join('\n');
+
+    const promptText = [
+      `Zone cartographique : ${mapName} (Douala, Cameroun) — méthode : ${method}.`,
+      `Tu reçois un manifeste d'objets géométriques VERROUILLÉS. Tu ne dois JAMAIS proposer ni modifier de coordonnées.`,
+      `Pour les éléments ambigus ou sans libellé, renvoie un patch sémantique utile : classification routière (motorway, trunk, primary, secondary, tertiary, residential), niveau (layer: -1 tunnel, 0 sol, 1 pont/viaduc), label français naturel si sûr (sinon laisse null), score de confiance (0..1) et courte note de revue.`,
+      `Manifeste :\n${manifestText}`,
+    ].join('\n\n');
+
+    const inputPayload =
+      imageBase64 && imageMimeType
+        ? [
+            { type: 'image' as const, mime_type: imageMimeType, data: imageBase64 },
+            { type: 'text' as const, text: promptText },
+          ]
+        : promptText;
+
+    try {
+      const interaction = await ai.interactions.create({
+        model: 'gemini-helium',
+        store: false,
+        system_instruction:
+          "Tu es un cartographe IA spécialisé sur Douala. Tu enrichis la sémantique d'un graphe géométrique verrouillé (classes, Z-order pont/tunnel, labels, scores de confiance) SANS jamais altérer les coordonnées. Réponds strictement en JSON conforme au schéma.",
+        input: inputPayload,
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: {
+            type: 'object',
+            properties: {
+              summary: { type: 'string' },
+              patches: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    id: { type: 'string' },
+                    target: { type: 'string', enum: ['road', 'park', 'water', 'landmark'] },
+                    road_class: {
+                      type: 'string',
+                      enum: ['motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'residential', 'footway'],
+                    },
+                    layer: { type: 'integer' },
+                    label: { type: 'string' },
+                    confidence: { type: 'number' },
+                    note: { type: 'string' },
+                  },
+                  required: ['id', 'target', 'confidence'],
+                },
+              },
+            },
+            required: ['summary', 'patches'],
+          },
+        },
+        generation_config: { thinking_level: 'low' },
+      });
+
+      const raw = interaction.output_text?.trim() || '{}';
+      const parsedOut = JSON.parse(raw) as {
+        summary?: string;
+        patches?: Array<{
+          id: string;
+          target: 'road' | 'park' | 'water' | 'landmark';
+          road_class?: 'motorway' | 'trunk' | 'primary' | 'secondary' | 'tertiary' | 'residential' | 'footway';
+          layer?: number;
+          label?: string;
+          confidence: number;
+          note?: string;
+        }>;
+      };
+
+      const safePatches = (parsedOut.patches ?? []).map((p) => ({
+        ...p,
+        layer: (p.layer === 1 ? 1 : p.layer === -1 ? -1 : 0) as -1 | 0 | 1,
+        confidence: Math.max(0, Math.min(1, Number(p.confidence) || 0.5)),
+      }));
+      const ambiguousIds = safePatches.filter((p) => p.confidence < 0.7).map((p) => p.id);
+
+      return res.json({
+        summary: parsedOut.summary ?? 'Passe sémantique terminée.',
+        patches: safePatches,
+        ambiguousIds,
+      });
+    } catch (err) {
+      return handleGeminiError(res, err, "Erreur lors de l'enrichissement sémantique IA.");
     }
   });
 

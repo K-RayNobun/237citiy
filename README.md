@@ -56,3 +56,16 @@ npm run dev      # Lance Express + Vite sur http://localhost:3000
 npm run build    # Compile le front et le serveur
 npm run start    # Démarre le serveur de production
 ```
+
+## Nouveautés v1.0 — Carte unifiée & Pipeline IR v2
+
+La vue par défaut (**Tout Douala**) regroupe **Akwa**, **Bonanjo** et **Bonapriso** dans un même repère **EPSG:3857** pré-packagé (`src/data/doualaIrV2.json`, © OpenStreetMap contributors, ODbL) avec **286 routes courbes**, **269 nœuds topologiques**, **4 parcs** et **339 empreintes de bâtiments**.
+
+Le studio interactif **Pipeline IR v2** (barre inférieure) implémente une séparation stricte en 3 couches :
+
+1. **Géométrie déterministe** (`src/pipeline/irConverter.ts` & `src/pipeline/cvVectorizer.ts`) :
+   - **Voie A (recommandée)** : extraction vectorielle OpenStreetMap / Overpass via `/api/pipeline/overpass`, projection Mercator, simplification Douglas-Peucker et snap des nœuds.
+   - **Voie B (fallback local)** : vectorisation déterministe d'une capture PNG importée par l'utilisateur (segmentation couleur, fermeture morphologique, squelettisation Zhang-Suen, extraction de contours et calcul **IoU** par calque).
+2. **Passe sémantique IA Gemini verrouillée** (`/api/pipeline/semantic-enrich`) : enrichit uniquement classes routières, niveaux (`layer`), labels et scores de confiance sans jamais modifier `points`, `nodes` ni `geo_bounds`.
+3. **Verrou de géométrie & rendu interchangeable** (`src/scene/buildIrDiorama.ts`) : un hash `FNV-1a` garantit que les styles (**Pastel**, **Éditorial**, **Plan**) changent sans altérer la géométrie validée.
+

@@ -1,4 +1,4 @@
-export type DistrictId = 'akwa' | 'bonanjo' | 'bonapriso';
+export type DistrictId = 'all' | 'akwa' | 'bonanjo' | 'bonapriso';
 
 export type VenueCategory =
   | 'cafe'

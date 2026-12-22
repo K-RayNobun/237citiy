@@ -142,7 +142,7 @@ export function getMatchingBuildingIds(
 ): Set<string> {
   const matched = new Set<string>();
   for (const b of buildings) {
-    if (b.districtId !== districtId) continue;
+    if (districtId !== 'all' && b.districtId !== districtId) continue;
     if (b.kind === 'gray') continue;
     if (getMatchingShops(b, filters, currentHour).length > 0) {
       matched.add(b.id);

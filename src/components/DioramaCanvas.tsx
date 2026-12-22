@@ -3,16 +3,26 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { BuildingRecord, DistrictMeta } from '../types/diorama';
-import { buildDistrictDiorama, type BuildingSceneRef } from '../scene/buildDiorama';
+import type { MapIrV2 } from '../types/irV2';
+import { lonLatToWorldXZ } from '../pipeline/irConverter';
+import {
+  WORLD_MAX_SPAN,
+  buildUnifiedIrDiorama,
+  type BuiltIrDiorama,
+  type IrBuildingSceneRef,
+} from '../scene/buildIrDiorama';
 
 export type CameraPreset = 'isometric' | 'overview' | 'street';
+export type NavMode = 'pan' | 'orbit';
 
 interface DioramaCanvasProps {
+  mapIr: MapIrV2;
   district: DistrictMeta;
   buildings: BuildingRecord[];
   matchedBuildingIds: Set<string>;
   selectedBuildingId: string | null;
   cameraPreset: CameraPreset;
+  navMode: NavMode;
   onSelectBuilding: (building: BuildingRecord | null) => void;
   resetTrigger: number;
 }
@@ -36,23 +46,42 @@ function detectSoftwareGl(): boolean {
   }
 }
 
+function getCameraGoalForDistrict(
+  district: DistrictMeta,
+  ir: MapIrV2,
+  preset: CameraPreset
+): { pos: [number, number, number]; target: [number, number, number] } {
+  if (district.id === 'all') {
+    if (preset === 'overview') return { pos: [0, 152, 48], target: [0, 0, 2] };
+    if (preset === 'street') return { pos: [26, 20, 44], target: [-6, 1, 0] };
+    return { pos: [68, 92, 114], target: [0, 0, 2] };
+  }
+
+  const [wx, wz] = lonLatToWorldXZ(district.center.lng, district.center.lat, ir, WORLD_MAX_SPAN);
+  if (preset === 'overview') return { pos: [wx, 44, wz + 14], target: [wx, 0, wz] };
+  if (preset === 'street') return { pos: [wx + 10, 7.5, wz + 12], target: [wx, 1.0, wz] };
+  return { pos: [wx + 16, 16, wz + 20], target: [wx, 0.8, wz] };
+}
+
 export function DioramaCanvas({
+  mapIr,
   district,
   buildings,
   matchedBuildingIds,
   selectedBuildingId,
   cameraPreset,
+  navMode,
   onSelectBuilding,
   resetTrigger,
 }: DioramaCanvasProps) {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const [contextLost, setContextLost] = useState(false);
 
-  // Store changing React callbacks/props in refs so WebGLRenderer is mounted once.
   const onSelectRef = useRef(onSelectBuilding);
   const matchedIdsRef = useRef(matchedBuildingIds);
   const selectedIdRef = useRef(selectedBuildingId);
   const hoveredIdRef = useRef<string | null>(null);
+  const navModeRef = useRef<NavMode>(navMode);
 
   useEffect(() => {
     onSelectRef.current = onSelectBuilding;
@@ -67,28 +96,29 @@ export function DioramaCanvas({
   }, [selectedBuildingId]);
 
   const apiRef = useRef<{
-    rebuildScene: (d: DistrictMeta, list: BuildingRecord[]) => void;
+    rebuildScene: (ir: MapIrV2, list: BuildingRecord[]) => void;
     updateHighlights: () => void;
+    setNavMode: (mode: NavMode) => void;
     flyTo: (pos: [number, number, number], target: [number, number, number]) => void;
-    getBuildingRef: (id: string) => BuildingSceneRef | undefined;
+    getBuildingRef: (id: string) => IrBuildingSceneRef | undefined;
     requestRender: () => void;
   } | null>(null);
 
-  // 1) Mount Three.js renderer, lighting, environment, and OrbitControls once.
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
 
     const isSoftwareGl = detectSoftwareGl();
     const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#D8E8F2');
-    scene.fog = new THREE.FogExp2('#D8E8F2', 0.0042);
+    scene.background = new THREE.Color(mapIr.style.palette.bg);
+    scene.fog = new THREE.FogExp2(mapIr.style.palette.bg, 0.0022);
 
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
 
-    const camera = new THREE.PerspectiveCamera(35, width / height, 0.5, 220);
-    camera.position.set(...district.cameraPosition);
+    const camera = new THREE.PerspectiveCamera(36, width / height, 1.0, 520);
+    const initialGoal = getCameraGoalForDistrict(district, mapIr, cameraPreset);
+    camera.position.set(...initialGoal.pos);
 
     const renderer = new THREE.WebGLRenderer({
       antialias: !isSoftwareGl,
@@ -103,47 +133,78 @@ export function DioramaCanvas({
     renderer.setSize(width, height);
     container.appendChild(renderer.domElement);
 
-    // Mandatory studio environment reflection map (RoomEnvironment) on all devices
     const pmrem = new THREE.PMREMGenerator(renderer);
     const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     scene.environment = envTex;
     scene.environmentIntensity = 0.34;
     pmrem.dispose();
 
-    // Warm/cool balanced three-point lighting rig
-    const hemiLight = new THREE.HemisphereLight('#DCEEFF', '#CBB9A3', 0.62);
+    const hemiLight = new THREE.HemisphereLight('#DCEEFF', '#CBB9A3', 0.64);
     scene.add(hemiLight);
 
     const sunLight = new THREE.DirectionalLight('#FFF0D4', 1.38);
-    sunLight.position.set(22, 34, 18);
+    sunLight.position.set(60, 95, 52);
     sunLight.castShadow = !isSoftwareGl;
-    sunLight.shadow.mapSize.set(1024, 1024);
-    sunLight.shadow.camera.near = 6;
-    sunLight.shadow.camera.far = 90;
-    const dShadow = 26;
+    sunLight.shadow.mapSize.set(2048, 2048);
+    sunLight.shadow.camera.near = 10;
+    sunLight.shadow.camera.far = 260;
+    const dShadow = 85;
     sunLight.shadow.camera.left = -dShadow;
     sunLight.shadow.camera.right = dShadow;
     sunLight.shadow.camera.top = dShadow;
     sunLight.shadow.camera.bottom = -dShadow;
     sunLight.shadow.bias = -0.0005;
-    sunLight.shadow.normalBias = 0.02;
+    sunLight.shadow.normalBias = 0.05;
     scene.add(sunLight);
 
     const rimLight = new THREE.DirectionalLight('#B8D6F4', 0.36);
-    rimLight.position.set(-20, 14, -18);
+    rimLight.position.set(-55, 42, -55);
     scene.add(rimLight);
 
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.enableDamping = !isSoftwareGl;
     controls.dampingFactor = 0.06;
+    controls.enablePan = true;
+    controls.screenSpacePanning = false; // Horizontal ground-plane map panning!
+    controls.panSpeed = 1.4;
+    controls.zoomSpeed = 1.15;
+    controls.rotateSpeed = 0.85;
     controls.maxPolarAngle = Math.PI / 2.15;
-    controls.minPolarAngle = 0.25;
-    controls.minDistance = 12;
-    controls.maxDistance = 58;
-    controls.target.set(...district.cameraTarget);
+    controls.minPolarAngle = 0.14;
+    controls.minDistance = 8;
+    controls.maxDistance = 215;
+    controls.target.set(...initialGoal.target);
+
+    const applyNavMode = (mode: NavMode) => {
+      navModeRef.current = mode;
+      if (mode === 'pan') {
+        controls.mouseButtons = {
+          LEFT: THREE.MOUSE.PAN,
+          MIDDLE: THREE.MOUSE.DOLLY,
+          RIGHT: THREE.MOUSE.ROTATE,
+        };
+        controls.touches = {
+          ONE: THREE.TOUCH.PAN,
+          TWO: THREE.TOUCH.DOLLY_ROTATE,
+        };
+        renderer.domElement.style.cursor = 'grab';
+      } else {
+        controls.mouseButtons = {
+          LEFT: THREE.MOUSE.ROTATE,
+          MIDDLE: THREE.MOUSE.PAN,
+          RIGHT: THREE.MOUSE.PAN,
+        };
+        controls.touches = {
+          ONE: THREE.TOUCH.ROTATE,
+          TWO: THREE.TOUCH.DOLLY_PAN,
+        };
+        renderer.domElement.style.cursor = 'grab';
+      }
+    };
+    applyNavMode(navModeRef.current);
     controls.update();
 
-    let currentDiorama: ReturnType<typeof buildDistrictDiorama> | null = null;
+    let currentDiorama: BuiltIrDiorama | null = null;
     let activeTransition = false;
     let frameId = 0;
     let renderBusy = false;
@@ -170,20 +231,45 @@ export function DioramaCanvas({
       frameId = window.setTimeout(poll, 5);
     }
 
+    function clampPanToBoard() {
+      if (!currentDiorama) return;
+      const limitX = currentDiorama.boardW * 0.56;
+      const limitZ = currentDiorama.boardD * 0.56;
+      const clampedX = Math.max(-limitX, Math.min(limitX, controls.target.x));
+      const clampedZ = Math.max(-limitZ, Math.min(limitZ, controls.target.z));
+      const dx = clampedX - controls.target.x;
+      const dz = clampedZ - controls.target.z;
+      if (dx !== 0 || dz !== 0) {
+        controls.target.x = clampedX;
+        controls.target.z = clampedZ;
+        camera.position.x += dx;
+        camera.position.z += dz;
+      }
+    }
+
     function updateSignVisibility() {
       if (!currentDiorama) return;
       const dist = camera.position.distanceTo(controls.target);
-      const showAllSigns = dist < 24;
+      const showAllSigns = dist < 44;
+      const showDistrictPins = dist >= 68;
       const selectedId = selectedIdRef.current;
       const hoveredId = hoveredIdRef.current;
       const matched = matchedIdsRef.current;
+
+      for (const lbl of currentDiorama.districtLabels) {
+        lbl.visible = showDistrictPins;
+      }
 
       for (const ref of currentDiorama.buildingRefs) {
         if (ref.isGray || !ref.signGroup) continue;
         const isMatched = matched.has(ref.id);
         const isFocused = ref.id === selectedId || ref.id === hoveredId;
-        ref.signGroup.visible =
-          isFocused || (isMatched && (ref.isBoosted || showAllSigns));
+        const showFullSign =
+          isFocused || (isMatched && (showAllSigns || (ref.isBoosted && dist < 82)));
+        ref.signGroup.visible = showFullSign;
+        if (ref.markerSprite) {
+          ref.markerSprite.visible = isMatched && !showFullSign;
+        }
       }
     }
 
@@ -199,29 +285,22 @@ export function DioramaCanvas({
         const isSelected = ref.id === selectedId;
         const isHovered = ref.id === hoveredId;
 
-        const targetScaleY = isSelected ? 1.045 : isHovered ? 1.025 : 1.0;
-        ref.group.scale.y = targetScaleY;
+        ref.group.scale.y = isSelected ? 1.06 : isHovered ? 1.03 : 1.0;
 
         for (const mat of ref.baseMaterials) {
           mat.opacity = isMatched || isSelected ? 1.0 : 0.34;
           mat.transparent = !isMatched && !isSelected;
-          mat.emissive.setHex(
-            isSelected ? 0x2c2218 : isHovered ? 0x1a1a1a : 0x000000
-          );
-          mat.emissiveIntensity = isSelected ? 0.38 : isHovered ? 0.25 : 0;
+          mat.emissive.setHex(isSelected ? 0x2c2218 : isHovered ? 0x1a1a1a : 0x000000);
+          mat.emissiveIntensity = isSelected ? 0.38 : isHovered ? 0.25 : 0.22;
         }
 
         if (ref.highlightRing) {
           const ringMat = ref.highlightRing.material as THREE.MeshBasicMaterial;
-          if (isSelected) {
-            ringMat.opacity = 0.92;
-          } else if (isHovered) {
-            ringMat.opacity = 0.72;
-          } else if (ref.isBoosted && isMatched) {
-            ringMat.opacity = 0.52;
-          } else {
-            ringMat.opacity = 0.0;
-          }
+          if (isSelected) ringMat.opacity = 1.0;
+          else if (isHovered) ringMat.opacity = 0.88;
+          else if (ref.isBoosted && isMatched) ringMat.opacity = 0.85;
+          else if (isMatched) ringMat.opacity = 0.62;
+          else ringMat.opacity = 0.14;
         }
       }
       updateSignVisibility();
@@ -245,12 +324,12 @@ export function DioramaCanvas({
             controls.target.copy(_camTargetLook);
             activeTransition = false;
           } else {
-            const alpha = 1 - Math.exp(-5.5 * dt);
+            const alpha = 1 - Math.exp(-5.0 * dt);
             camera.position.lerp(_camTargetPos, alpha);
             controls.target.lerp(_camTargetLook, alpha);
             if (
-              camera.position.distanceTo(_camTargetPos) < 0.08 &&
-              controls.target.distanceTo(_camTargetLook) < 0.08
+              camera.position.distanceTo(_camTargetPos) < 0.14 &&
+              controls.target.distanceTo(_camTargetLook) < 0.14
             ) {
               camera.position.copy(_camTargetPos);
               controls.target.copy(_camTargetLook);
@@ -262,6 +341,7 @@ export function DioramaCanvas({
         }
 
         controls.update();
+        clampPanToBoard();
         updateSignVisibility();
         renderer.render(scene, camera);
 
@@ -274,21 +354,21 @@ export function DioramaCanvas({
       });
     }
 
-    function rebuildScene(d: DistrictMeta, list: BuildingRecord[]) {
+    function rebuildScene(ir: MapIrV2, list: BuildingRecord[]) {
       if (currentDiorama) {
         scene.remove(currentDiorama.root);
         currentDiorama.dispose();
       }
-      currentDiorama = buildDistrictDiorama(
-        d,
+      scene.background = new THREE.Color(ir.style.palette.bg);
+      scene.fog = new THREE.FogExp2(ir.style.palette.bg, 0.0022);
+      currentDiorama = buildUnifiedIrDiorama(
+        ir,
         list,
         renderer.capabilities.getMaxAnisotropy()
       );
       scene.add(currentDiorama.root);
       updateHighlights();
-      if (!isSoftwareGl) {
-        renderer.compile(scene, camera);
-      }
+      if (!isSoftwareGl) renderer.compile(scene, camera);
       requestRender();
     }
 
@@ -302,26 +382,60 @@ export function DioramaCanvas({
     apiRef.current = {
       rebuildScene,
       updateHighlights,
+      setNavMode: applyNavMode,
       flyTo,
-      getBuildingRef: (id: string) =>
-        currentDiorama?.buildingRefs.find((r) => r.id === id),
+      getBuildingRef: (id: string) => currentDiorama?.buildingRefs.find((r) => r.id === id),
       requestRender,
     };
 
-    // Initial scene build
-    rebuildScene(district, buildings);
+    rebuildScene(mapIr, buildings);
 
-    // Stop camera fly transition whenever user takes manual control
     const onControlStart = () => {
       activeTransition = false;
+      renderer.domElement.style.cursor = 'grabbing';
+    };
+    const onControlEnd = () => {
+      renderer.domElement.style.cursor = hoveredIdRef.current ? 'pointer' : 'grab';
     };
     const onControlChange = () => {
+      clampPanToBoard();
       requestRender();
     };
     controls.addEventListener('start', onControlStart);
+    controls.addEventListener('end', onControlEnd);
     controls.addEventListener('change', onControlChange);
 
-    // Raycasting for hover & click (drag-safe!)
+    // Free keyboard panning with Arrow keys or WASD across the whole Douala map
+    const onKeyDownPan = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const key = e.key.toLowerCase();
+      let forward = 0;
+      let right = 0;
+      if (key === 'arrowup' || key === 'w') forward = 1;
+      else if (key === 'arrowdown' || key === 's') forward = -1;
+      else if (key === 'arrowright' || key === 'd') right = 1;
+      else if (key === 'arrowleft' || key === 'a') right = -1;
+      else return;
+
+      e.preventDefault();
+      activeTransition = false;
+      const step = Math.max(2.5, camera.position.distanceTo(controls.target) * 0.14);
+      const viewDir = new THREE.Vector3();
+      camera.getWorldDirection(viewDir);
+      viewDir.y = 0;
+      if (viewDir.lengthSq() < 0.0001) viewDir.set(0, 0, -1);
+      viewDir.normalize();
+      const rightDir = new THREE.Vector3().crossVectors(viewDir, new THREE.Vector3(0, 1, 0)).normalize();
+      const move = viewDir.multiplyScalar(forward * step).add(rightDir.multiplyScalar(right * step));
+      camera.position.add(move);
+      controls.target.add(move);
+      clampPanToBoard();
+      controls.update();
+      requestRender();
+    };
+    window.addEventListener('keydown', onKeyDownPan);
+
     const raycaster = new THREE.Raycaster();
     let downX = 0;
     let downY = 0;
@@ -335,20 +449,17 @@ export function DioramaCanvas({
       raycaster.setFromCamera(_pointer, camera);
       const hits = raycaster.intersectObjects(currentDiorama.interactiveMeshes, false);
       if (hits.length === 0) return null;
-      const id = hits[0].object.userData.buildingId as string | undefined;
-      return id ?? null;
+      return (hits[0].object.userData.buildingId as string | undefined) ?? null;
     };
 
     const onPointerDown = (e: PointerEvent) => {
       downX = e.clientX;
       downY = e.clientY;
     };
-
     const onPointerMove = (e: PointerEvent) => {
       const now = performance.now();
       if (now - lastHoverCheck < 55) return;
       lastHoverCheck = now;
-
       const hitId = getHitBuildingId(e.clientX, e.clientY);
       const hitRef = hitId
         ? currentDiorama?.buildingRefs.find((r) => r.id === hitId)
@@ -361,19 +472,15 @@ export function DioramaCanvas({
         requestRender();
       }
     };
-
     const onPointerUp = (e: PointerEvent) => {
-      const dist = Math.hypot(e.clientX - downX, e.clientY - downY);
-      if (dist > 6) return; // Ignore orbit drags
+      if (Math.hypot(e.clientX - downX, e.clientY - downY) > 6) return;
       const hitId = getHitBuildingId(e.clientX, e.clientY);
       if (!hitId) {
         onSelectRef.current(null);
         return;
       }
       const ref = currentDiorama?.buildingRefs.find((r) => r.id === hitId);
-      if (ref && !ref.isGray) {
-        onSelectRef.current(ref.record);
-      }
+      if (ref && !ref.isGray) onSelectRef.current(ref.record);
     };
 
     const onContextLost = (e: Event) => {
@@ -405,7 +512,9 @@ export function DioramaCanvas({
       cancelAnimationFrame(frameId);
       clearTimeout(frameId);
       window.removeEventListener('resize', handleResize);
+      window.removeEventListener('keydown', onKeyDownPan);
       controls.removeEventListener('start', onControlStart);
+      controls.removeEventListener('end', onControlEnd);
       controls.removeEventListener('change', onControlChange);
       controls.dispose();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
@@ -423,49 +532,50 @@ export function DioramaCanvas({
     };
   }, []);
 
-  // 2) Rebuild diorama scene when district changes
+  // Sync mouse navigation mode (Pan across map vs Orbit 360)
   useEffect(() => {
-    apiRef.current?.rebuildScene(district, buildings);
-    apiRef.current?.flyTo(district.cameraPosition, district.cameraTarget);
-  }, [district.id]);
+    apiRef.current?.setNavMode(navMode);
+  }, [navMode]);
 
-  // 3) Sync match highlights & selection focus
+  // Rebuild when IR v2 JSON or style changes (strictly faithful to locked IR!)
+  useEffect(() => {
+    apiRef.current?.rebuildScene(mapIr, buildings);
+  }, [mapIr, buildings]);
+
+  // Fly smoothly when district focus changes
+  useEffect(() => {
+    const goal = getCameraGoalForDistrict(district, mapIr, cameraPreset);
+    apiRef.current?.flyTo(goal.pos, goal.target);
+  }, [district.id, cameraPreset, resetTrigger]);
+
+  // Sync match highlights & selected building focus
   useEffect(() => {
     apiRef.current?.updateHighlights();
     if (selectedBuildingId) {
       const ref = apiRef.current?.getBuildingRef(selectedBuildingId);
       if (ref) {
         const isDesktop = window.innerWidth >= 768;
-        const shift = isDesktop ? 2.4 : 0;
-        const targetY = Math.max(2.0, ref.record.height * 0.72 + 0.8);
+        const shift = isDesktop ? 1.6 : 0;
+        const targetY = Math.max(0.9, ref.height * 0.65);
         apiRef.current?.flyTo(
-          [ref.record.x + 18 + shift, ref.record.height + 14, ref.record.z + 20 - shift],
-          [ref.record.x + shift, targetY, ref.record.z - shift]
+          [ref.worldPos.x + 8.5 + shift, ref.height + 6.5, ref.worldPos.z + 10.5 - shift],
+          [ref.worldPos.x + shift, targetY, ref.worldPos.z - shift]
         );
       }
     }
     apiRef.current?.requestRender();
   }, [matchedBuildingIds, selectedBuildingId]);
 
-  // 4) Respond to camera preset pills
-  useEffect(() => {
-    if (cameraPreset === 'isometric') {
-      apiRef.current?.flyTo(district.cameraPosition, district.cameraTarget);
-    } else if (cameraPreset === 'overview') {
-      apiRef.current?.flyTo([0, 44, 24], [0, 0, 0]);
-    } else if (cameraPreset === 'street') {
-      apiRef.current?.flyTo([14, 7.5, 16], [0, 2.5, -1.5]);
-    }
-  }, [cameraPreset, resetTrigger]);
-
   return (
     <div
       className="relative w-full h-full overflow-hidden select-none"
       data-testid="diorama-viewport"
       data-district={district.id}
+      data-ir-hash={mapIr.meta.geometry_hash}
       data-selected-building={selectedBuildingId ?? ''}
       data-active-count={matchedBuildingIds.size}
       data-camera-preset={cameraPreset}
+      data-nav-mode={navMode}
     >
       <div ref={mountRef} className="w-full h-full" />
       {contextLost && (
@@ -475,7 +585,7 @@ export function DioramaCanvas({
               Scène 3D en pause
             </h2>
             <p className="mt-2 text-sm text-slate-600">
-              Le contexte WebGL a été interrompu. Rechargez la page ou basculez vers la vue liste.
+              Le contexte WebGL a été interrompu. Rechargez la page ou basculez vers la vue Google Maps.
             </p>
           </div>
         </div>

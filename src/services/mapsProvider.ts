@@ -1,7 +1,28 @@
 import dataset from '../data/doualaData.json';
+import defaultIrJson from '../data/doualaIrV2.json';
 import type { BuildingRecord, DistrictId, DistrictMeta, DoualaDataset } from '../types/diorama';
+import type { MapIrV2 } from '../types/irV2';
 
 const typedDataset = dataset as unknown as DoualaDataset;
+const typedDefaultIr = defaultIrJson as unknown as MapIrV2;
+
+export const UNIFIED_DOUALA_META: DistrictMeta = {
+  id: 'all',
+  name: 'Tout Douala',
+  subtitle: 'Akwa · Bonanjo · Bonapriso (Carte unifiée IR v2)',
+  center: { lat: 4.041, lng: 9.700 },
+  zoom: 13.8,
+  cameraPosition: [74, 86, 108],
+  cameraTarget: [0, 0, 2],
+  groundTint: '#E7E0D4',
+  landmarks: ['Akwa', 'Bonanjo', 'Bonapriso', 'Boulevard de la Liberté', 'Place de l’Indépendance'],
+  description:
+    'Vue unifiée haute fidélité construite à partir des vecteurs réels OpenStreetMap (EPSG:3857) reliant Akwa, Bonanjo et Bonapriso.',
+};
+
+export function getDefaultIrV2(): MapIrV2 {
+  return typedDefaultIr;
+}
 
 export type MapsMode = 'diorama' | 'google-2d' | 'google-3d';
 
@@ -59,16 +80,18 @@ export function setCachedPlaceId(buildingId: string, placeId: string): void {
  * Local packaged district scene loader (demo/offline-friendly adapter).
  */
 export function getDistricts(): DistrictMeta[] {
-  return typedDataset.districts;
+  return [UNIFIED_DOUALA_META, ...typedDataset.districts];
 }
 
 export function getDistrictById(id: DistrictId): DistrictMeta {
+  if (id === 'all') return UNIFIED_DOUALA_META;
   return (
-    typedDataset.districts.find((d) => d.id === id) ?? typedDataset.districts[0]
+    typedDataset.districts.find((d) => d.id === id) ?? UNIFIED_DOUALA_META
   );
 }
 
 export function getBuildingsForDistrict(id: DistrictId): BuildingRecord[] {
+  if (id === 'all') return typedDataset.buildings.filter((b) => b.kind !== 'gray');
   return typedDataset.buildings.filter((b) => b.districtId === id);
 }
 

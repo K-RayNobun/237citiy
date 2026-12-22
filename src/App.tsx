@@ -1,19 +1,22 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { DioramaCanvas, type CameraPreset } from './components/DioramaCanvas';
+import { DioramaCanvas, type CameraPreset, type NavMode } from './components/DioramaCanvas';
 import { GoogleMapsView } from './components/GoogleMapsView';
 import { TopBar } from './components/TopBar';
 import { BottomDock } from './components/BottomDock';
 import { BuildingDrawer } from './components/BuildingDrawer';
 import { MerchantModal } from './components/MerchantModal';
 import { VibeModal } from './components/VibeModal';
+import { PipelineModal } from './components/PipelineModal';
 import type {
   BuildingRecord,
   DistrictId,
   FilterState,
   ShopListing,
 } from './types/diorama';
+import type { MapIrV2 } from './types/irV2';
 import {
-  getBuildingsForDistrict,
+  getAllBuildings,
+  getDefaultIrV2,
   getDistrictById,
   getDistricts,
   getMapsProviderConfig,
@@ -27,10 +30,17 @@ const PROMO_STORAGE_KEY = 'ddm_revealed_promos_v1';
 export default function App() {
   const districts = useMemo(() => getDistricts(), []);
   const mapsConfig = useMemo(() => getMapsProviderConfig(), []);
+  const defaultIr = useMemo(() => getDefaultIrV2(), []);
+  const allActiveBuildings = useMemo(
+    () => getAllBuildings().filter((b) => b.kind !== 'gray'),
+    []
+  );
 
-  const [activeDistrictId, setActiveDistrictId] = useState<DistrictId>('akwa');
+  const [mapIr, setMapIr] = useState<MapIrV2>(defaultIr);
+  const [activeDistrictId, setActiveDistrictId] = useState<DistrictId>('all');
   const [mapsMode, setMapsMode] = useState<MapsMode>(mapsConfig.defaultMode);
   const [cameraPreset, setCameraPreset] = useState<CameraPreset>('isometric');
+  const [navMode, setNavMode] = useState<NavMode>('pan');
   const [resetTrigger, setResetTrigger] = useState(0);
 
   const [filters, setFilters] = useState<FilterState>({
@@ -51,6 +61,7 @@ export default function App() {
     shop: ShopListing | null;
   }>({ building: null, shop: null });
   const [vibeOpen, setVibeOpen] = useState(false);
+  const [pipelineOpen, setPipelineOpen] = useState(false);
 
   const [semanticIds, setSemanticIds] = useState<Set<string> | null>(null);
   const [semanticLoading, setSemanticLoading] = useState(false);
@@ -70,10 +81,7 @@ export default function App() {
     () => getDistrictById(activeDistrictId),
     [activeDistrictId]
   );
-  const districtBuildings = useMemo(
-    () => getBuildingsForDistrict(activeDistrictId),
-    [activeDistrictId]
-  );
+  const districtBuildings = allActiveBuildings;
 
   // Listen for Demo-Key Google Maps quota / auth failures
   useEffect(() => {
@@ -86,14 +94,15 @@ export default function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (merchantOpen) setMerchantOpen(false);
+        if (pipelineOpen) setPipelineOpen(false);
+        else if (merchantOpen) setMerchantOpen(false);
         else if (vibeOpen) setVibeOpen(false);
         else if (selectedBuilding) setSelectedBuilding(null);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [merchantOpen, vibeOpen, selectedBuilding]);
+  }, [pipelineOpen, merchantOpen, vibeOpen, selectedBuilding]);
 
   const showToast = useCallback((msg: string) => {
     setToastMessage(msg);
@@ -206,11 +215,13 @@ export default function App() {
       <main className="h-full w-full">
         {mapsMode === 'diorama' ? (
           <DioramaCanvas
+            mapIr={mapIr}
             district={activeDistrict}
             buildings={districtBuildings}
             matchedBuildingIds={matchedBuildingIds}
             selectedBuildingId={selectedBuilding?.id ?? null}
             cameraPreset={cameraPreset}
+            navMode={navMode}
             onSelectBuilding={(b) => {
               setSelectedBuilding(b);
               setSelectedShopHint(null);
@@ -284,6 +295,8 @@ export default function App() {
             setCameraPreset(p);
             setResetTrigger((n) => n + 1);
           }}
+          navMode={navMode}
+          onChangeNavMode={setNavMode}
           onResetCamera={() => {
             setCameraPreset('isometric');
             setResetTrigger((n) => n + 1);
@@ -291,6 +304,7 @@ export default function App() {
           mapsMode={mapsMode}
           onChangeMapsMode={setMapsMode}
           onOpenVibeModal={() => setVibeOpen(true)}
+          onOpenPipelineModal={() => setPipelineOpen(true)}
         />
       )}
 
@@ -308,6 +322,19 @@ export default function App() {
         district={activeDistrict}
         buildings={districtBuildings}
         onClose={() => setVibeOpen(false)}
+      />
+
+      {/* Pipeline IR v2 Converter & QA Studio */}
+      <PipelineModal
+        open={pipelineOpen}
+        currentIr={mapIr}
+        defaultIr={defaultIr}
+        onApplyIr={(next) => {
+          setMapIr(next);
+          setMapsMode('diorama');
+          showToast(`Carte IR v2 appliquée (${next.layers.roads.length} routes, ${next.layers.buildings.length} bâtiments).`);
+        }}
+        onClose={() => setPipelineOpen(false)}
       />
 
       {/* Subtle transient feedback toast */}

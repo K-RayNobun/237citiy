@@ -3,13 +3,15 @@ import {
   Building2,
   ChevronDown,
   ChevronUp,
-  Compass,
   Globe2,
+  Hand,
+  Layers,
   Map as MapIcon,
+  Orbit,
   RotateCcw,
 } from 'lucide-react';
 import type { BuildingRecord } from '../types/diorama';
-import type { CameraPreset } from './DioramaCanvas';
+import type { CameraPreset, NavMode } from './DioramaCanvas';
 import type { MapsMode } from '../services/mapsProvider';
 import { getBuildingAccentColor } from '../utils/filters';
 
@@ -20,10 +22,13 @@ interface BottomDockProps {
   onSelectBuilding: (b: BuildingRecord) => void;
   cameraPreset: CameraPreset;
   onChangeCameraPreset: (p: CameraPreset) => void;
+  navMode: NavMode;
+  onChangeNavMode: (m: NavMode) => void;
   onResetCamera: () => void;
   mapsMode: MapsMode;
   onChangeMapsMode: (m: MapsMode) => void;
   onOpenVibeModal: () => void;
+  onOpenPipelineModal: () => void;
 }
 
 export function BottomDock({
@@ -33,10 +38,13 @@ export function BottomDock({
   onSelectBuilding,
   cameraPreset,
   onChangeCameraPreset,
+  navMode,
+  onChangeNavMode,
   onResetCamera,
   mapsMode,
   onChangeMapsMode,
   onOpenVibeModal,
+  onOpenPipelineModal,
 }: BottomDockProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [directoryOpen, setDirectoryOpen] = useState(false);
@@ -132,16 +140,17 @@ export function BottomDock({
       {!collapsed && (
         <nav
           aria-label="Contrôles de la carte"
-          className="pointer-events-auto flex max-w-full items-center gap-1.5 overflow-x-auto no-scrollbar rounded-2xl bg-[rgba(255,255,255,0.96)] px-2 sm:px-2.5 py-2 shadow-[0_10px_30px_rgba(30,41,59,0.12)] border border-slate-200/80"
+          className="pointer-events-auto flex max-w-full items-center gap-1 sm:gap-1.5 overflow-x-auto no-scrollbar rounded-2xl bg-[rgba(255,255,255,0.96)] px-1.5 sm:px-2.5 py-1.5 sm:py-2 shadow-[0_10px_30px_rgba(30,41,59,0.12)] border border-slate-200/80"
         >
           <button
             type="button"
             onClick={() => setDirectoryOpen((v) => !v)}
             aria-expanded={directoryOpen}
-            className="flex items-center gap-1.5 rounded-xl bg-slate-100 px-2.5 sm:px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-200/80 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            className="flex items-center gap-1 sm:gap-1.5 rounded-xl bg-slate-100 px-2 sm:px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-200/80 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
           >
             <Building2 className="h-3.5 w-3.5" />
-            <span>Lieux ({activeBuildings.length})</span>
+            <span className="hidden sm:inline">Lieux ({activeBuildings.length})</span>
+            <span className="sm:hidden">{activeBuildings.length}</span>
           </button>
 
           <span className="h-4 w-px bg-slate-200 shrink-0" aria-hidden="true" />
@@ -177,6 +186,43 @@ export function BottomDock({
 
           {mapsMode === 'diorama' && (
             <>
+              <span className="h-4 w-px bg-slate-200 shrink-0" aria-hidden="true" />
+              {/* Mouse navigation mode: Pan across map vs Orbit 360 */}
+              <div
+                className="flex items-center rounded-xl bg-slate-100 p-0.5 shrink-0"
+                role="group"
+                aria-label="Mode de navigation souris"
+              >
+                <button
+                  type="button"
+                  onClick={() => onChangeNavMode('pan')}
+                  title="Mode Déplacer : glisser librement d’un bout à l’autre de la carte (ou flèches / WASD)"
+                  aria-pressed={navMode === 'pan'}
+                  className={`flex items-center gap-1 rounded-lg px-1.5 sm:px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                    navMode === 'pan'
+                      ? 'bg-slate-900 text-white shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Hand className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Déplacer</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeNavMode('orbit')}
+                  title="Mode Orbite : pivoter à 360° (clic droit pour déplacer)"
+                  aria-pressed={navMode === 'orbit'}
+                  className={`flex items-center gap-1 rounded-lg px-1.5 sm:px-2.5 py-1 text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                    navMode === 'orbit'
+                      ? 'bg-slate-900 text-white shadow-sm'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <Orbit className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Orbite</span>
+                </button>
+              </div>
+
               <span className="hidden h-4 w-px bg-slate-200 sm:inline-block shrink-0" aria-hidden="true" />
               <div className="hidden sm:flex items-center gap-1 shrink-0">
                 {(
@@ -216,20 +262,24 @@ export function BottomDock({
 
           <button
             type="button"
+            onClick={onOpenPipelineModal}
+            className="flex items-center gap-1 sm:gap-1.5 rounded-xl bg-amber-50 px-1.5 sm:px-3 py-1.5 text-xs font-medium text-amber-900 border border-amber-200/70 hover:bg-amber-100/80 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            title="Convertisseur Carte → IR v2"
+          >
+            <Layers className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Pipeline IR v2</span>
+            <span className="sm:hidden">IR</span>
+          </button>
+
+          <button
+            type="button"
             onClick={onOpenVibeModal}
-            className="flex items-center gap-1.5 rounded-xl bg-[#ECF2FB] px-2.5 sm:px-3 py-1.5 text-xs font-medium text-[#2E4F88] hover:bg-[#DCE8F8] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+            className="flex items-center gap-1 sm:gap-1.5 rounded-xl bg-[#ECF2FB] px-1.5 sm:px-3 py-1.5 text-xs font-medium text-[#2E4F88] hover:bg-[#DCE8F8] whitespace-nowrap shrink-0 cursor-pointer transition-colors"
           >
             <Globe2 className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Ambiance & Web</span>
-            <span className="sm:hidden">Ambiance</span>
+            <span className="sm:hidden">Web</span>
           </button>
-
-          {mapsMode === 'diorama' && (
-            <span className="hidden md:flex items-center gap-1 pl-1 text-[11px] text-slate-400 whitespace-nowrap shrink-0">
-              <Compass className="h-3 w-3" />
-              <span>Glisser pour pivoter</span>
-            </span>
-          )}
         </nav>
       )}
     </div>
