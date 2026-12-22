@@ -197,7 +197,7 @@ export function migrate(database: Database.Database = getDb()): string[] {
   return done;
 }
 
-/** Purge opportuniste : sessions expirées > 90 j, OTP > 24 h. */
+/** Purge opportuniste : sessions expirées > 90 j, OTP > 24 h, audit > 90 j. */
 export function pruneExpired(database: Database.Database = getDb()): void {
   const cutoffSessions = new Date(
     Date.now() - 90 * 24 * 3600 * 1000
@@ -207,4 +207,8 @@ export function pruneExpired(database: Database.Database = getDb()): void {
     .prepare('DELETE FROM sessions WHERE expires_at < ? AND revoked_at IS NULL')
     .run(cutoffSessions);
   database.prepare('DELETE FROM otp_codes WHERE expires_at < ?').run(cutoffOtp);
+  // Amélioration 7 — l'audit_log grossit indéfiniment sans purge : au-delà
+  // de 90 jours les entrées perdent leur valeur opérationnelle et relèvent
+  // d'une archival externe si besoin. Purge horaire comme le reste.
+  database.prepare('DELETE FROM audit_log WHERE created_at < ?').run(cutoffSessions);
 }

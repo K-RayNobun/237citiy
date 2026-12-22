@@ -177,3 +177,55 @@ describe('Amélioration 5 — durcissement transport', () => {
     assert.equal(retry.status, 201);
   });
 });
+
+describe('Amélioration 7 — observabilité', () => {
+  it('health-check actif : sonde d’écriture en base', async () => {
+    const res = await fetch(`${baseUrl}/api/v1/health`);
+    assert.equal(res.status, 200);
+    const json = (await res.json()) as {
+      status: string;
+      db: { write_probe: string };
+    };
+    assert.equal(json.status, 'ok');
+    assert.equal(json.db.write_probe, 'pass', 'INSERT/SELECT/DELETE réels');
+  });
+
+  it('refuse /admin/metrics sans rôle admin', async () => {
+    const anon = await fetch(`${baseUrl}/api/v1/admin/metrics`);
+    assert.equal(anon.status, 401);
+
+    const citizenCookie = await freshSession('+237695555003', '10.0.0.13');
+    const citizen = await fetch(`${baseUrl}/api/v1/admin/metrics`, {
+      headers: { Cookie: citizenCookie },
+    });
+    assert.equal(citizen.status, 403);
+  });
+
+  it('expose les métriques d’exploitation au rôle admin', async () => {
+    // Promouvoir un compte en admin directement en base (procédure ops).
+    const { getDb } = await import('../server/db');
+    getDb().prepare('UPDATE users SET role = ? WHERE phone = ?').run(
+      'admin',
+      '+237695555003'
+    );
+
+    const cookie = await freshSession('+237695555003', '10.0.0.14');
+    const res = await fetch(`${baseUrl}/api/v1/admin/metrics`, {
+      headers: { Cookie: cookie },
+    });
+    assert.equal(res.status, 200);
+    const json = (await res.json()) as {
+      signups_per_day: { day: string; n: number }[];
+      abandoned_payment_tunnels: { count: number };
+      gamification: { xp_distributed: number; xp_by_reason: Record<string, number> };
+      counters: { users: number; merchants: number; reviews: number; audit_entries: number };
+    };
+    assert.ok(Array.isArray(json.signups_per_day));
+    assert.ok(json.signups_per_day.length >= 1, 'au moins le jour courant');
+    assert.ok(typeof json.abandoned_payment_tunnels.count === 'number');
+    assert.ok(json.gamification.xp_distributed > 0, 'XP tracés via audit_log');
+    assert.ok(json.gamification.xp_by_reason['claim.active'] > 0);
+    assert.ok(json.counters.merchants >= 1, 'le webhook a promu un marchand');
+    assert.ok(json.counters.audit_entries > 0);
+  });
+});

@@ -8,6 +8,7 @@ import { createFavoritesRouter } from './favorites';
 import { createClaimsRouter } from './claims';
 import { createPlacesRouter } from './places';
 import { createMerchantRouter } from './merchant';
+import { createAdminRouter } from './admin';
 
 /**
  * Routeur API versionnée — Évolution 14.
@@ -31,15 +32,33 @@ export function createApiV1Router(): Router {
   router.get('/health', (_req, res) => {
     const db = getDb();
     migrate(db);
+    // Amélioration 7 — sonde active : une écriture + lecture + suppression
+    // réelles prouvent que la base accepte des transactions, pas seulement
+    // qu'elle contient des tables.
+    let writeOk = false;
+    try {
+      db.exec(
+        'CREATE TABLE IF NOT EXISTS _health_probe (id INTEGER PRIMARY KEY, at TEXT NOT NULL)'
+      );
+      const probe = db.prepare('INSERT INTO _health_probe (at) VALUES (?)');
+      probe.run(new Date().toISOString());
+      const read = db
+        .prepare('SELECT COUNT(*) AS n FROM _health_probe')
+        .get() as { n: number };
+      db.prepare('DELETE FROM _health_probe').run();
+      writeOk = read.n >= 1;
+    } catch {
+      writeOk = false;
+    }
     const tables = (
       db
         .prepare("SELECT COUNT(*) AS n FROM sqlite_master WHERE type='table'")
         .get() as { n: number }
     ).n;
     res.json({
-      status: 'ok',
+      status: writeOk ? 'ok' : 'degraded',
       api: 'v1',
-      db: { engine: 'sqlite', tables },
+      db: { engine: 'sqlite', tables, write_probe: writeOk ? 'pass' : 'fail' },
       time: new Date().toISOString(),
     });
   });
@@ -57,6 +76,8 @@ export function createApiV1Router(): Router {
   router.use('/places', createPlacesRouter());
   // Évolution 9 — tableau de bord marchand.
   router.use('/merchant', createMerchantRouter());
+  // Amélioration 7 — métriques d'exploitation (rôle admin).
+  router.use('/admin', createAdminRouter());
 
   // Gestion d'erreurs centralisée pour tout /api/v1.
   router.use(apiErrorHandler);
