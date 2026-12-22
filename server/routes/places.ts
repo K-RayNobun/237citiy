@@ -81,7 +81,7 @@ export function createPlacesRouter(): Router {
     '/:osmId/reviews',
     wrap(async (req, res) => {
       const osmId = String(req.params.osmId);
-      if (!/^[wrn]\d{1,12}$/.test(osmId)) throw badRequest('Identifiant de lieu invalide.');
+      if (!/^[a-z]{1,2}_?\d{1,12}$/i.test(osmId)) throw badRequest('Identifiant de lieu invalide.');
       const db = getDb();
       const rows = db
         .prepare(
@@ -113,7 +113,7 @@ export function createPlacesRouter(): Router {
       if (!req.user) throw unauthorized();
       rateLimit(req, 'reviews-create', { windowSec: 3600, max: 30 });
       const osmId = String(req.params.osmId);
-      if (!/^[wrn]\d{1,12}$/.test(osmId)) throw badRequest('Identifiant de lieu invalide.');
+      if (!/^[a-z]{1,2}_?\d{1,12}$/i.test(osmId)) throw badRequest('Identifiant de lieu invalide.');
       const parsed = CreateReviewSchema.safeParse(req.body);
       if (!parsed.success) throw badRequest('Avis invalide (note 1 à 5 requise).');
 

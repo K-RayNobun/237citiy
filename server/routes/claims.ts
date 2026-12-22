@@ -48,7 +48,7 @@ function requireUser(req: { user?: SessionUser }): SessionUser {
 }
 
 const CreateSchema = z.object({
-  osm_id: z.string().regex(/^[wrn]\d{1,12}$/),
+  osm_id: z.string().regex(/^[a-z]{1,2}_?\d{1,12}$/i),
   pack: z.enum(['trial', 'standard', 'premium']),
   business_name: z.string().trim().min(2).max(60),
   contact_name: z.string().trim().min(2).max(60),

@@ -14,7 +14,7 @@ export const FAVORITE_XP = 2;
 
 const OsmIdSchema = z
   .string()
-  .regex(/^[wrn]\d{1,12}$/, 'Identifiant OSM invalide (ex. w123456).');
+  .regex(/^[a-z]{1,2}_?\d{1,12}$/i, 'Identifiant de lieu invalide (ex. w123456 ou b_299546526).');
 
 export function createFavoritesRouter(): Router {
   const r = Router();
