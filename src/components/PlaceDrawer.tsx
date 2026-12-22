@@ -14,6 +14,7 @@ import {
 import type { OverlayEntry } from '../types/overlay';
 import type { DistrictMeta } from '../types/diorama';
 import { CATEGORY_META, buildGoogleMapsDirectionsUrl, formatXaf } from '../utils/filters';
+import { ReviewsSection } from './ReviewsSection';
 
 interface PlaceDrawerProps {
   entry: OverlayEntry;
@@ -21,6 +22,9 @@ interface PlaceDrawerProps {
   lat: number;
   lng: number;
   district: DistrictMeta;
+  loggedIn: boolean;
+  onRequireLogin: () => void;
+  onReviewPosted: (xpGained: number) => void;
   onClaim: (entry: OverlayEntry) => void;
   onClose: () => void;
 }
@@ -30,7 +34,17 @@ interface PlaceDrawerProps {
  * maquette pastel : pastille de catégorie colorée, papier crème, chiffres
  * arrondis, accents doux. S'ouvre au clic sur un bâtiment spécifique.
  */
-export function PlaceDrawer({ entry, lat, lng, district, onClaim, onClose }: PlaceDrawerProps) {
+export function PlaceDrawer({
+  entry,
+  lat,
+  lng,
+  district,
+  loggedIn,
+  onRequireLogin,
+  onReviewPosted,
+  onClaim,
+  onClose,
+}: PlaceDrawerProps) {
   const [copied, setCopied] = useState(false);
   const catMeta = CATEGORY_META[entry.category];
   const name = entry.registered?.name ?? entry.label ?? 'Lieu recensé';
@@ -178,6 +192,14 @@ export function PlaceDrawer({ entry, lat, lng, district, onClaim, onClose }: Pla
               'Emplacement premium sélectionné sur la maquette : bâtiment neutre mis en valeur, prêt à être réclamé par un commerce.'}
           </p>
         </div>
+
+        {/* Avis citoyens — Évolution 6 */}
+        <ReviewsSection
+          osmId={entry.osmId}
+          loggedIn={loggedIn}
+          onRequireLogin={onRequireLogin}
+          onPosted={onReviewPosted}
+        />
 
         {/* Réclamation / boost */}
         <div className="rounded-2xl border border-slate-100 bg-gradient-to-br from-slate-50 to-white p-4">

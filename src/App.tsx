@@ -496,6 +496,12 @@ export default function App() {
           lat={entryLonLat(selectedPlace)[1]}
           lng={entryLonLat(selectedPlace)[0]}
           district={getDistrictById((selectedPlace.districtId as DistrictId) ?? 'all')}
+          loggedIn={Boolean(session.user)}
+          onRequireLogin={() => setAuthOpen(true)}
+          onReviewPosted={(xp) => {
+            session.refresh();
+            showToast(`Avis publié — +${xp} XP !`);
+          }}
           onClaim={handleClaimPlaceEntry}
           onClose={() => {
             setSelectedPlace(null);
