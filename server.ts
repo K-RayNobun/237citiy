@@ -684,8 +684,17 @@ async function startServer() {
     }
   });
 
-  if (isProd) {
+  // SERVE_STATIC=1 : sert le build dist/ sans NODE_ENV=production — utilisé
+  // par les tests navigateur (tests/browser) pour valider le bundle de
+  // production réel tout en gardant les facilités de test (écho du code OTP
+  // en mode mock, paiement sandbox).
+  if (isProd || process.env.SERVE_STATIC === '1') {
     const distDir = path.resolve(process.cwd(), 'dist');
+    if (!fs.existsSync(path.join(distDir, 'index.html'))) {
+      throw new Error(
+        'dist/ est absent — lancez `npm run build` avant de servir en statique.'
+      );
+    }
     app.use(express.static(distDir));
     app.get('*', (_req: Request, res: Response) => {
       res.sendFile(path.join(distDir, 'index.html'));

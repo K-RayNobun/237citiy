@@ -2318,8 +2318,13 @@ ${manifestText}`
       return handleGeminiError(res, err, "Erreur lors de l'enrichissement s\xE9mantique IA.");
     }
   });
-  if (isProd) {
+  if (isProd || process.env.SERVE_STATIC === "1") {
     const distDir = path2.resolve(process.cwd(), "dist");
+    if (!fs2.existsSync(path2.join(distDir, "index.html"))) {
+      throw new Error(
+        "dist/ est absent \u2014 lancez `npm run build` avant de servir en statique."
+      );
+    }
     app.use(express.static(distDir));
     app.get("*", (_req, res) => {
       res.sendFile(path2.join(distDir, "index.html"));
