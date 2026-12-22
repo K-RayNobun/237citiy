@@ -1,5 +1,10 @@
 # Sept améliorations issues de l'étude du projet final
 
+> **Statut : les 7 améliorations sont IMPLÉMENTÉES** (session du 22/12/2026,
+> commits 6b99658 → 8ba6d7b, tous poussés). Vérification : 28/28 tests
+> d'API + 7/7 parcours navigateur (`npm run test:ui`). Le détail figure dans
+> le rapport final livré avec la session.
+
 > Ces propositions découlent exclusivement de l'examen de l'état réellement
 > livré (P1 + P2, 20 commits) : chaque constat ci-dessous a été vérifié dans
 > le code ou révélé par les tests de bout en bout. Aucune ne figurait dans
